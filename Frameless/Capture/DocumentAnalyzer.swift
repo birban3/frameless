@@ -96,15 +96,19 @@ nonisolated final class DocumentAnalyzer: FrameAnalyzer, @unchecked Sendable {
     private var framesSinceTextCheck = T.textCheckEveryFrames
     private var side: CardSide?
 
+    func reset() {
+        previousCenter = nil
+        recentPerspective.removeAll()
+        recentMotion.removeAll()
+        framesSinceTextCheck = T.textCheckEveryFrames   // check the side as soon as a card shows up
+        side = nil
+    }
+
     func analyze(_ pixelBuffer: CVPixelBuffer) -> FrameAnalysis {
         let frameSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
         var result = FrameAnalysis(frameSize: frameSize, tolerance: T.alignedTolerance)
         guard let card = detectCard(in: pixelBuffer, frameSize: frameSize) else {
-            previousCenter = nil
-            recentPerspective.removeAll()
-            recentMotion.removeAll()
-            framesSinceTextCheck = T.textCheckEveryFrames   // check the side as soon as a card shows up
-            side = nil
+            reset()
             return result
         }
 

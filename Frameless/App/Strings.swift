@@ -23,6 +23,10 @@ nonisolated enum Spoken {
     static let offlineCheck = "Offline check."
     static let tryAgain = "Let's try again."
     static let movingOn = "Moving on. This photo will need a manual check."
+    /// Said only if changing camera takes more than a second.
+    static func switchingCamera(toBack: Bool) -> String {
+        "Switching to the \(toBack ? "back" : "front") camera, one moment."
+    }
     // Offline check (local rules)
     static let photoClear = "The photo is clear."
     static let tooDark = "It's too dark. Move to a brighter place."
@@ -124,6 +128,7 @@ nonisolated enum ScreenText {
     static let noCamera = "No camera on this device."
     static let cameraPaused = "Camera paused."
     static func cameraError(_ message: String) -> String { "Camera error: \(message)" }
+    static let switchingCamera = "Switching camera…"
 
     // Done
     static let allDone = "All done"

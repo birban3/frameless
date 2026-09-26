@@ -4,17 +4,23 @@ import UIKit
 
 nonisolated enum CameraStatus: Equatable, Sendable {
     case idle, running, interrupted, denied, unavailable
+    /// Changing camera on the running session; `.running` again with the first frame of the new one.
+    case switching
     case failed(String)
 }
 
 /// Something photographed up close: its real width and how much of the frame width it should fill.
-nonisolated struct CloseUpSubject: Sendable {
+nonisolated struct CloseUpSubject: Equatable, Sendable {
     var widthMM: Double
     var frameFill: Double
 }
 
 /// Owns the capture session. Session work runs on `sessionQueue`,
-/// frames arrive on `videoQueue`; nothing heavy touches the main thread.
+/// frames arrive on `videoQueue`; nothing heavy touches the main thread. Callbacks come back
+/// to the main thread through GCD (`MainQueue`), never through a Swift Task.
+///
+/// The session is started once and never stopped between steps: changing camera swaps the input
+/// inside begin/commitConfiguration on the running session.
 ///
 /// Frames are delivered upright (portrait) and, on the front camera, mirrored,
 /// so they match the preview: what the user "sees" is what gets analysed.
@@ -23,6 +29,11 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
     static let frameRate: Int32 = 15
     /// Rotation that makes buffers upright; the app is locked to portrait.
     private static let portraitAngle: CGFloat = 90
+    /// A camera switch with no frame from the new camera after this long reports `.running` anyway.
+    private static let switchTimeout: Double = 3
+    /// Snapshot shown during a switch: scale of the last frame, and blur.
+    private static let snapshotScale: CGFloat = 0.25
+    private static let snapshotBlur: Double = 8
 
     let session = AVCaptureSession()
 
@@ -34,6 +45,9 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
 
     // sessionQueue only
     private var input: AVCaptureDeviceInput?
+    /// Inputs created ahead of time (`prepare`) or taken out by a switch, ready to go back in.
+    private var spareInputs: [AVCaptureDevice.Position: AVCaptureDeviceInput] = [:]
+    private var closeUp: CloseUpSubject?
     private var outputsAdded = false
     private var wantsRunning = false
     private var photoProcessors: [Int64: PhotoCaptureProcessor] = [:]
@@ -42,6 +56,10 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
     // videoQueue only
     private var frameHandler: (@Sendable (CVPixelBuffer) -> Void)?
     private var pendingFrameCaptures: [@MainActor @Sendable (UIImage?) -> Void] = []
+    /// Kept for the blurred snapshot during a camera switch (one buffer out of the pool).
+    private var lastPixelBuffer: CVPixelBuffer?
+    /// Camera being switched to, and when the switch started: its first frame ends the switch.
+    private var pendingSwitch: (position: AVCaptureDevice.Position, startedAt: TimeInterval)?
     private let ciContext = CIContext()
 
     override init() {
@@ -65,7 +83,24 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
         videoQueue.async { self.frameHandler = handler }
     }
 
-    /// Starts the session on the given camera, or switches camera if it's already running.
+    /// Runs `work` on the video queue, in order with the frames (e.g. to reset an analyzer between steps).
+    func performOnVideoQueue(_ work: @escaping @Sendable () -> Void) {
+        videoQueue.async(execute: work)
+    }
+
+    /// Creates the input for `position` ahead of time, so switching to it later is quicker.
+    func prepare(position: AVCaptureDevice.Position) {
+        sessionQueue.async { [self] in
+            guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+                  input?.device.position != position, spareInputs[position] == nil,
+                  let newInput = Self.makeInput(at: position)
+            else { return }
+            spareInputs[position] = newInput
+        }
+    }
+
+    /// Starts the session on the given camera, or switches camera on the running session.
+    /// Same camera already running (ID card, second side): nothing is reconfigured.
     /// `closeUp` sets near-range focus and, if needed, zoom for a subject held close to the lens.
     func start(position: AVCaptureDevice.Position, closeUp: CloseUpSubject? = nil) {
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
@@ -75,13 +110,35 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
         sessionQueue.async { [self] in
             wantsRunning = true
             guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return report(.denied) }
+            let current = input?.device.position
+            if current == position, session.isRunning {
+                if closeUp != self.closeUp, let device = input?.device {
+                    configureFocus(of: device, closeUp: closeUp)
+                    self.closeUp = closeUp
+                }
+                return report(.running)
+            }
+
+            let isSwitch = session.isRunning && current != nil
+            let startedAt = Self.now()
+            if isSwitch {
+                report(.switching)
+                videoQueue.async { self.pendingSwitch = (position, startedAt) }
+            }
             guard useCamera(at: position) else { return report(.unavailable) }
             if !session.isRunning { session.startRunning() }
             if let device = input?.device {
                 limitFrameRate(of: device)
                 configureFocus(of: device, closeUp: closeUp)
             }
-            report(session.isRunning ? .running : .failed("Session did not start"))
+            self.closeUp = closeUp
+            guard session.isRunning else { return report(.failed("Session did not start")) }
+            if isSwitch {
+                // `.running` comes with the first frame of the new camera (captureOutput); this is the fallback.
+                sessionQueue.asyncAfter(deadline: .now() + Self.switchTimeout) { self.switchTimedOut(startedAt: startedAt) }
+            } else {
+                report(.running)
+            }
         }
     }
 
@@ -90,6 +147,18 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
             wantsRunning = false
             if session.isRunning { session.stopRunning() }
             report(.idle)
+        }
+        videoQueue.async { [self] in
+            lastPixelBuffer = nil
+            pendingSwitch = nil
+        }
+    }
+
+    /// The last frame, small and blurred, as the preview shows it: covers the preview while the camera switches.
+    func blurredSnapshot(_ completion: @escaping @MainActor @Sendable (UIImage?) -> Void) {
+        videoQueue.async { [self] in
+            let image = lastPixelBuffer.flatMap(makeBlurredSnapshot)
+            MainQueue.async { completion(image) }
         }
     }
 
@@ -103,14 +172,14 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
     func capturePhoto(_ completion: @escaping @MainActor @Sendable (UIImage?) -> Void) {
         sessionQueue.async { [self] in
             guard session.isRunning, photoOutput.connection(with: .video) != nil else {
-                Task { @MainActor in completion(nil) }
+                MainQueue.async { completion(nil) }
                 return
             }
             let settings = AVCapturePhotoSettings()
             let id = settings.uniqueID
             let processor = PhotoCaptureProcessor { [weak self] image in
                 if let self { sessionQueue.async { self.photoProcessors[id] = nil } }
-                Task { @MainActor in completion(image) }
+                MainQueue.async { completion(image) }
             }
             photoProcessors[id] = processor
             photoOutput.capturePhoto(with: settings, delegate: processor)
@@ -119,23 +188,27 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
 
     // MARK: - Configuration (sessionQueue)
 
+    private static func makeInput(at position: AVCaptureDevice.Position) -> AVCaptureDeviceInput? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+            .flatMap { try? AVCaptureDeviceInput(device: $0) }
+    }
+
     private func useCamera(at position: AVCaptureDevice.Position) -> Bool {
         if input?.device.position == position { return true }
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
-              let newInput = try? AVCaptureDeviceInput(device: device)
-        else { return false }
+        guard let newInput = spareInputs.removeValue(forKey: position) ?? Self.makeInput(at: position) else { return false }
 
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
         // 16:9 like the screen, so the analysed frame ≈ what the preview shows.
-        if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+        if session.sessionPreset != .high, session.canSetSessionPreset(.high) { session.sessionPreset = .high }
         if let input { session.removeInput(input) }
         guard session.canAddInput(newInput) else {
             if let input { session.addInput(input) }
             return false
         }
         session.addInput(newInput)
+        if let input { spareInputs[input.device.position] = input }   // switching back later is quicker
         input = newInput
 
         if !outputsAdded {
@@ -220,8 +293,20 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
 
     private func report(_ status: CameraStatus) {
         guard let statusHandler else { return }
-        Task { @MainActor in statusHandler(status) }
+        MainQueue.async { statusHandler(status) }
     }
+
+    /// No frame from the new camera yet: stop waiting for it.
+    private func switchTimedOut(startedAt: TimeInterval) {
+        videoQueue.async { [self] in
+            guard pendingSwitch?.startedAt == startedAt else { return }
+            pendingSwitch = nil
+            print("[Camera] switch: no frame after \(Self.switchTimeout) s")
+            sessionQueue.async { self.report(.running) }
+        }
+    }
+
+    private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     // MARK: - Interruptions
 
@@ -263,15 +348,28 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        lastPixelBuffer = pixelBuffer
+        if let pending = pendingSwitch, connection.inputPorts.first?.sourceDevicePosition == pending.position {
+            pendingSwitch = nil
+            print("[Camera] switch took \(String(format: "%.2f", Self.now() - pending.startedAt)) s")
+            sessionQueue.async { self.report(.running) }
+        }
         if !pendingFrameCaptures.isEmpty {
             let completions = pendingFrameCaptures
             pendingFrameCaptures.removeAll()
             var image = CIImage(cvPixelBuffer: pixelBuffer)
             if connection.isVideoMirrored { image = image.oriented(.upMirrored) }
             let photo = ciContext.createCGImage(image, from: image.extent).map { UIImage(cgImage: $0) }
-            Task { @MainActor in completions.forEach { $0(photo) } }
+            MainQueue.async { completions.forEach { $0(photo) } }
         }
         frameHandler?(pixelBuffer)
+    }
+
+    private func makeBlurredSnapshot(_ pixelBuffer: CVPixelBuffer) -> UIImage? {
+        let small = CIImage(cvPixelBuffer: pixelBuffer)
+            .transformed(by: CGAffineTransform(scaleX: Self.snapshotScale, y: Self.snapshotScale))
+        let blurred = small.clampedToExtent().applyingGaussianBlur(sigma: Self.snapshotBlur).cropped(to: small.extent)
+        return ciContext.createCGImage(blurred, from: small.extent).map { UIImage(cgImage: $0) }
     }
 }
 

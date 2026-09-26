@@ -36,7 +36,8 @@ nonisolated enum FaceTuning {
     /// Head turned left/right, tilted sideways, up/down (degrees).
     static let maxYawDegrees: Double = 20
     static let maxRollDegrees: Double = 20
-    static let maxPitchDegrees: Double = 12
+    /// (12° blocked 42% of the in-place frames: loosened.)
+    static let maxPitchDegrees: Double = 15
     /// Sign of Vision's pitch when the phone is BELOW eye level (face seen from below). Flip if the test says otherwise.
     static let pitchSignWhenPhoneLow: Double = -1
     /// Phone's long axis away from vertical (CoreMotion gravity), degrees. (15° blocked 85% of in-place frames.)
@@ -78,6 +79,9 @@ nonisolated final class FaceAnalyzer: FrameAnalyzer, @unchecked Sendable {
     init(motion: MotionMonitor) {
         self.motion = motion
     }
+
+    /// Nothing carried over between frames.
+    func reset() {}
 
     func analyze(_ pixelBuffer: CVPixelBuffer) -> FrameAnalysis {
         let frameSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))

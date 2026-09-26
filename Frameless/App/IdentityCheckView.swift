@@ -86,8 +86,8 @@ struct IdentityCheckView: View {
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 12) {
                 thumbnail(flow.selfie?.image, label: ScreenText.selfieTitle)
-                thumbnail(flow.cardFirstSide?.image, label: Self.cardLabel(flow.cardFirstSide?.cardSide))
-                thumbnail(flow.cardSecondSide?.image, label: Self.cardLabel(flow.cardSecondSide?.cardSide))
+                thumbnail(flow.cardFirstSide?.displayImage, label: Self.cardLabel(flow.cardFirstSide?.cardSide))
+                thumbnail(flow.cardSecondSide?.displayImage, label: Self.cardLabel(flow.cardSecondSide?.cardSide))
             }
             Spacer()
             Button(action: startOver) {

@@ -58,6 +58,8 @@ nonisolated enum ReadyBlocker: String, CaseIterable, Sendable {
 /// Turns camera frames into a `Position`. Called on the camera's video queue.
 nonisolated protocol FrameAnalyzer: AnyObject, Sendable {
     func analyze(_ pixelBuffer: CVPixelBuffer) -> FrameAnalysis
+    /// Forgets what earlier frames said (new step, or back from a photo check). Video queue too.
+    func reset()
 }
 
 nonisolated func clampUnit(_ value: Double) -> Double {

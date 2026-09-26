@@ -45,6 +45,12 @@ enum GuidanceTuning {
     // Sicurezza
     static let staleTimeout = 1.0          // secondi senza update() → silenzio (es. volto perso)
     static let tickInterval = 0.02         // secondi, risoluzione del timer degli impulsi
+
+    // Messaggi al server haptics: AudioAnalytics scarta tutto oltre 32 al secondo ("rate-limit threshold").
+    // Impulsi (max 12.5/s) + aggiornamenti della vibrazione continua (max 10/s) restano sotto.
+    static let parameterMinInterval = 0.1  // secondi tra due aggiornamenti della vibrazione continua
+    static let parameterMinChange = 0.03   // variazione minima di intensità o nitidezza per inviarla
+    static let pulseLevels = 5             // intensità degli impulsi a livelli: un player riusato per livello
 }
 
 // MARK: - Step corrente
@@ -77,7 +83,7 @@ extension GuidanceEngine: FlowGuidance {
     }
 
     func waitingTick() {
-        playTransients([(time: 0, intensity: GuidanceTuning.waitTickIntensity, sharpness: GuidanceTuning.waitTickSharpness)])
+        playTransient(.waitTick)
     }
 }
 
@@ -112,7 +118,13 @@ final class GuidanceEngine: GuidanceOutput {
     @ObservationIgnored private var engine: CHHapticEngine?
     @ObservationIgnored private var engineNeedsStart = true
     @ObservationIgnored private var continuousPlayer: (any CHHapticAdvancedPatternPlayer)?
-    @ObservationIgnored private var tickTask: Task<Void, Never>?
+    /// Un player per colpo, creato una volta e riusato (un player nuovo a ogni impulso superava il limite di messaggi).
+    @ObservationIgnored private var transientPlayers: [Transient: any CHHapticPatternPlayer] = [:]
+    @ObservationIgnored private var lastSentLevel = -1.0
+    @ObservationIgnored private var lastSentSharpness = -1.0
+    @ObservationIgnored private var lastSentAt: TimeInterval = 0
+    /// Timer GCD, non un Task: da dentro un Task Core Haptics e la voce danno "unsafeForcedSync" (vedi MainQueue).
+    @ObservationIgnored private let ticker = MainTicker()
     @ObservationIgnored private var hasFilterState = false
     @ObservationIgnored private var emaDx = 0.0
     @ObservationIgnored private var emaDy = 0.0
@@ -192,10 +204,7 @@ final class GuidanceEngine: GuidanceOutput {
         isStale = false
         isLocked = true
         lockedAt = Self.now()
-        playTransients([
-            (time: 0, intensity: 1, sharpness: 1),
-            (time: GuidanceTuning.lockOnGap, intensity: 1, sharpness: 1),
-        ])
+        playTransient(.lockOn)
         // Solo vibrazione: l'esito ("Photo accepted.", poi il controllo) lo dice il flusso.
         coach.stopGuidance()
     }
@@ -231,14 +240,7 @@ final class GuidanceEngine: GuidanceOutput {
     // MARK: Impulsi Geiger
 
     private func startTicking() {
-        tickTask?.cancel()
-        let nanos = UInt64(GuidanceTuning.tickInterval * 1_000_000_000)
-        tickTask = Task { [weak self] in
-            while !Task.isCancelled, let guide = self {
-                guide.tick()
-                try? await Task.sleep(nanoseconds: nanos)
-            }
-        }
+        ticker.start(every: GuidanceTuning.tickInterval) { [weak self] in self?.tick() }
     }
 
     private func tick() {
@@ -249,20 +251,19 @@ final class GuidanceEngine: GuidanceOutput {
         if now - lastUpdateAt > GuidanceTuning.staleTimeout {
             if !isStale {
                 isStale = true
-                sendContinuousParameters()
+                sendContinuousParameters(force: true)
             }
             return
         }
 
         guard now - lastPulseAt >= pulseInterval else { return }
         lastPulseAt = now
-        let strength = Self.lerp(GuidanceTuning.pulseIntensityMin, GuidanceTuning.pulseIntensityMax, drive)
-        playTransients([(time: 0, intensity: strength, sharpness: GuidanceTuning.pulseSharpness)])
+        let top = Double(GuidanceTuning.pulseLevels - 1)
+        playTransient(.pulse(level: Int((drive * top).rounded())))
     }
 
     private func haltOutput() {
-        tickTask?.cancel()
-        tickTask = nil
+        ticker.stop()
         if let player = continuousPlayer {
             try? player.stop(atTime: CHHapticTimeImmediate)
         }
@@ -282,11 +283,11 @@ final class GuidanceEngine: GuidanceOutput {
                 // Gli handler arrivano su una coda interna: torniamo sul MainActor.
                 newEngine.resetHandler = { @Sendable [weak self] in
                     guard let self else { return }
-                    Task { @MainActor in self.engineDidReset() }
+                    MainQueue.async { self.engineDidReset() }
                 }
                 newEngine.stoppedHandler = { @Sendable [weak self] reason in
                     guard let self else { return }
-                    Task { @MainActor in self.engineDidStop(reason) }
+                    MainQueue.async { self.engineDidStop(reason) }
                 }
                 engine = newEngine
                 engineNeedsStart = true
@@ -310,6 +311,7 @@ final class GuidanceEngine: GuidanceOutput {
     private func engineDidReset() {
         // Il server haptics è stato resettato: i player vecchi non valgono più.
         continuousPlayer = nil
+        transientPlayers.removeAll()
         engineNeedsStart = true
         if isRunning { startContinuous() }
     }
@@ -317,6 +319,7 @@ final class GuidanceEngine: GuidanceOutput {
     private func engineDidStop(_ reason: CHHapticEngine.StoppedReason) {
         print("[Guidance] motore haptics fermato, motivo \(reason.rawValue)")
         continuousPlayer = nil
+        transientPlayers.removeAll()
         engineNeedsStart = true
         // Riprova subito; se fallisce (app in background) riprova al prossimo update().
         if isRunning { startContinuous() }
@@ -339,18 +342,35 @@ final class GuidanceEngine: GuidanceOutput {
             player.loopEnabled = true
             try player.start(atTime: CHHapticTimeImmediate)
             continuousPlayer = player
+            markParametersSent()
         } catch {
             print("[Guidance] vibrazione continua non avviata: \(error)")
         }
     }
 
-    private func sendContinuousParameters() {
+    /// Al massimo 10 volte al secondo, e solo se il valore è cambiato davvero (non a ogni frame).
+    /// `force`: il passaggio a silenzio (dati vecchi) parte sempre.
+    private func sendContinuousParameters(force: Bool = false) {
         guard let player = continuousPlayer else { return }
+        if !force {
+            let changed = abs(currentLevel - lastSentLevel) >= GuidanceTuning.parameterMinChange
+                || abs(sharpness - lastSentSharpness) >= GuidanceTuning.parameterMinChange
+            guard changed, Self.now() - lastSentAt >= GuidanceTuning.parameterMinInterval else { return }
+        }
         try? player.sendParameters(currentControls(), atTime: CHHapticTimeImmediate)
+        markParametersSent()
+    }
+
+    private var currentLevel: Double { isStale ? 0 : intensity }
+
+    private func markParametersSent() {
+        lastSentLevel = currentLevel
+        lastSentSharpness = sharpness
+        lastSentAt = Self.now()
     }
 
     private func currentControls() -> [CHHapticDynamicParameter] {
-        let level = isStale ? 0 : intensity
+        let level = currentLevel
         return [
             // intensityControl moltiplica l'intensità dell'evento (che è 1)
             CHHapticDynamicParameter(parameterID: .hapticIntensityControl,
@@ -361,22 +381,48 @@ final class GuidanceEngine: GuidanceOutput {
         ]
     }
 
-    private func playTransients(_ taps: [(time: TimeInterval, intensity: Double, sharpness: Double)]) {
-        guard ensureEngine(), let engine else { return }
-        let events = taps.map { tap in
-            CHHapticEvent(
-                eventType: .hapticTransient,
-                parameters: [
-                    CHHapticEventParameter(parameterID: .hapticIntensity, value: Float(tap.intensity)),
-                    CHHapticEventParameter(parameterID: .hapticSharpness, value: Float(tap.sharpness)),
-                ],
-                relativeTime: tap.time)
+    /// I colpi della guida. Ognuno ha il suo player, creato la prima volta e poi riavviato.
+    enum Transient: Hashable {
+        case lockOn, waitTick
+        /// 0…pulseLevels-1, dal più debole al più forte.
+        case pulse(level: Int)
+
+        var taps: [(time: TimeInterval, intensity: Double, sharpness: Double)] {
+            switch self {
+            case .lockOn:
+                [(0, 1, 1), (GuidanceTuning.lockOnGap, 1, 1)]
+            case .waitTick:
+                [(0, GuidanceTuning.waitTickIntensity, GuidanceTuning.waitTickSharpness)]
+            case .pulse(let level):
+                [(0, GuidanceEngine.lerp(GuidanceTuning.pulseIntensityMin, GuidanceTuning.pulseIntensityMax,
+                                         Double(level) / Double(GuidanceTuning.pulseLevels - 1)),
+                  GuidanceTuning.pulseSharpness)]
+            }
         }
+    }
+
+    private func playTransient(_ transient: Transient) {
+        guard ensureEngine(), let engine else { return }
         do {
-            let pattern = try CHHapticPattern(events: events, parameters: [])
-            let player = try engine.makePlayer(with: pattern)
+            let player: any CHHapticPatternPlayer
+            if let reused = transientPlayers[transient] {
+                player = reused
+            } else {
+                let events = transient.taps.map { tap in
+                    CHHapticEvent(
+                        eventType: .hapticTransient,
+                        parameters: [
+                            CHHapticEventParameter(parameterID: .hapticIntensity, value: Float(tap.intensity)),
+                            CHHapticEventParameter(parameterID: .hapticSharpness, value: Float(tap.sharpness)),
+                        ],
+                        relativeTime: tap.time)
+                }
+                player = try engine.makePlayer(with: CHHapticPattern(events: events, parameters: []))
+                transientPlayers[transient] = player
+            }
             try player.start(atTime: CHHapticTimeImmediate)
         } catch {
+            transientPlayers[transient] = nil
             print("[Guidance] impulso non riprodotto: \(error)")
         }
     }
@@ -395,7 +441,7 @@ final class GuidanceEngine: GuidanceOutput {
         abs(value) < GuidanceTuning.deadZone ? 0 : value
     }
 
-    private static func lerp(_ from: Double, _ to: Double, _ t: Double) -> Double {
+    fileprivate static func lerp(_ from: Double, _ to: Double, _ t: Double) -> Double {
         from + (to - from) * t
     }
 }

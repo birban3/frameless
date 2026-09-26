@@ -17,7 +17,10 @@ struct CaptureScreen: View {
             CameraPreview(session: capture.camera.session, refresh: capture.previewRefresh)
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
-            if showOverlay {
+            if capture.isSwitchingCamera {
+                switchingCover
+            }
+            if showOverlay && !capture.isSwitchingCamera {
                 CaptureDebugBox(capture: capture)
                     .ignoresSafeArea()
             }
@@ -35,6 +38,31 @@ struct CaptureScreen: View {
             }
             .padding()
         }
+    }
+
+    /// While the camera switches: the last frame, blurred, never a black screen.
+    /// Hidden from VoiceOver: the voice says it if the switch is slow.
+    private var switchingCover: some View {
+        // Overlays, so the filled image never makes the screen wider than the display.
+        Color.black
+            .overlay {
+                if let snapshot = capture.switchSnapshot {
+                    Image(uiImage: snapshot)
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .clipped()
+            .overlay {
+                Text(ScreenText.switchingCamera)
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(.black.opacity(0.4), in: Capsule())
+            }
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
     }
 
     private var topBar: some View {
@@ -69,7 +97,7 @@ struct CaptureScreen: View {
             Text(ScreenText.cameraPaused).foregroundStyle(.white)
         case .failed(let message):
             Text(ScreenText.cameraError(message)).foregroundStyle(.white)
-        case .idle, .running:
+        case .idle, .running, .switching:
             EmptyView()
         }
     }

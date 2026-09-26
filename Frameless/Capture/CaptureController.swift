@@ -37,6 +37,10 @@ nonisolated enum CaptureTuning {
     /// While checking: a light haptic tick this often, and "Still checking." after this long.
     static let waitTickInterval: Double = 1.5
     static let stillCheckingAfter: Double = 5
+    /// Camera switch (selfie → ID card): after this long, a tick and "Switching to the back camera…".
+    static let slowSwitchAfter: Double = 1
+    /// How often a slow switch is checked (tick, retry of the phrase if the voice was busy).
+    static let switchCheckInterval: Double = 0.25
     /// No `ready` for this long since the step started or the last help → ask Claude what's in the way.
     static let stuckAfter: Double = 15
     /// Min seconds between "no target" log lines.
@@ -63,11 +67,17 @@ nonisolated enum CaptureTuning {
 
 /// A photo that passed the check (or was kept after the last retake).
 struct CapturedPhoto {
+    /// The whole frame, as sent to the check.
     let image: UIImage
     let mode: CaptureMode
     let check: CheckResult
     /// ID card: Claude's `side` if it gave one, otherwise what the camera saw.
     let cardSide: CardSide?
+    /// ID card only: the card alone, flattened, landscape, upright (nil if it couldn't be done).
+    let straightened: UIImage?
+
+    /// What to show and read: the straightened card if there is one.
+    var displayImage: UIImage { straightened ?? image }
 }
 
 // MARK: - Controller
@@ -93,6 +103,9 @@ final class CaptureController {
     private(set) var lastVerdict: String = ""
     /// Bumped on every camera (re)start, so the preview re-applies its rotation.
     private(set) var previewRefresh = 0
+    /// Changing camera: the screen shows the last frame, blurred, instead of a frozen or black preview.
+    private(set) var isSwitchingCamera = false
+    private(set) var switchSnapshot: UIImage?
 
     let camera = CameraManager()
     private let motion = MotionMonitor()
@@ -104,8 +117,9 @@ final class CaptureController {
     @ObservationIgnored private var onPhoto: ((CapturedPhoto) -> Void)?
     /// ID card, second side: the side already taken (seeing it again blocks the photo).
     @ObservationIgnored private var avoidSide: CardSide?
-    /// ID card side the camera saw when the photo was taken.
+    /// ID card side the camera saw when the photo was taken, and the card's corners then.
     @ObservationIgnored private var sideAtCapture: CardSide?
+    @ObservationIgnored private var quadAtCapture: [CGPoint]?
     @ObservationIgnored private var hintLastSeen: TimeInterval = 0
     /// Bumped on every photo check: a verdict that isn't for the latest check is dropped.
     @ObservationIgnored private var checkID = 0
@@ -128,7 +142,14 @@ final class CaptureController {
     @ObservationIgnored private var lastSaidAt: TimeInterval = 0
     @ObservationIgnored private var lastHelpAt: TimeInterval = 0
     @ObservationIgnored private var isAskingForHelp = false
-    @ObservationIgnored private var waitingFeedback: Task<Void, Never>?
+    // Timers are GCD, not Tasks: they speak and vibrate (see MainQueue).
+    @ObservationIgnored private let waitTicker = MainTicker()
+    @ObservationIgnored private var waitStartedAt: TimeInterval = 0
+    @ObservationIgnored private var saidStillChecking = false
+    @ObservationIgnored private let switchTicker = MainTicker()
+    @ObservationIgnored private var switchStartedAt: TimeInterval = 0
+    @ObservationIgnored private var lastSwitchTick: TimeInterval = -.infinity
+    @ObservationIgnored private var saidSwitching = false
     @ObservationIgnored private var warmedUp = false
 
     init() {
@@ -140,8 +161,8 @@ final class CaptureController {
     func start(mode: CaptureMode, avoidSide: CardSide? = nil, guidance: any GuidanceOutput,
                onPhoto: @escaping (CapturedPhoto) -> Void) {
         logBlockerStats()
+        stopWaitingFeedback()
         generation += 1
-        let generation = generation
         self.mode = mode
         self.avoidSide = avoidSide
         self.guidance = guidance
@@ -158,16 +179,14 @@ final class CaptureController {
             Task { [checker] in await checker.warmUp() }
         }
 
-        let analyzer: any FrameAnalyzer = mode == .selfie ? faceAnalyzer : documentAnalyzer
-        camera.setFrameHandler { @Sendable [weak self] pixelBuffer in
-            let analysis = analyzer.analyze(pixelBuffer)
-            DispatchQueue.main.async { self?.handle(analysis, generation: generation) }
-        }
         camera.setStatusHandler { [weak self] status in self?.statusChanged(status) }
+        resumeAnalysis()
+        // Same camera as the step before (ID card, second side): the session keeps running untouched.
         switch mode {
         case .selfie:
             motion.start()
             camera.start(position: .front)
+            camera.prepare(position: .back)   // ready for the ID card before the switch
         case .document:
             motion.stop()
             // Largest accepted card = phone at its closest: that's where focus must still hold.
@@ -180,6 +199,7 @@ final class CaptureController {
     func stop() {
         logBlockerStats()
         stopWaitingFeedback()
+        endSwitch()
         generation += 1
         mode = nil
         guidance = nil
@@ -203,6 +223,23 @@ final class CaptureController {
     }
 
     // MARK: - Frames (main actor)
+
+    /// Frames → analyzer (video queue) → `handle` (main). The analyzer forgets earlier frames first.
+    private func resumeAnalysis() {
+        guard let mode else { return }
+        let analyzer: any FrameAnalyzer = mode == .selfie ? faceAnalyzer : documentAnalyzer
+        let generation = generation
+        camera.performOnVideoQueue { analyzer.reset() }
+        camera.setFrameHandler { @Sendable [weak self] pixelBuffer in
+            let analysis = analyzer.analyze(pixelBuffer)
+            DispatchQueue.main.async { self?.handle(analysis, generation: generation) }
+        }
+    }
+
+    /// No Vision, and no per-frame work on the main thread, while a photo is being checked.
+    private func pauseAnalysis() {
+        camera.setFrameHandler(nil)
+    }
 
     private func handle(_ analysis: FrameAnalysis, generation: Int) {
         guard generation == self.generation, !isTakingPhoto, !isChecking, let guidance, let mode else { return }
@@ -247,6 +284,7 @@ final class CaptureController {
         currentHint = nil
         hintSince = nil
         sideAtCapture = analysis.cardSide
+        quadAtCapture = analysis.targetQuad
         let since = readySince ?? now
         readySince = since
         if now - since >= CaptureTuning.readyHoldSeconds {
@@ -385,8 +423,7 @@ final class CaptureController {
             camera.capturePhoto(completion)
         }
         // Never stay stuck waiting for a photo that won't come.
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(CaptureTuning.photoTimeout))
+        MainQueue.after(CaptureTuning.photoTimeout) { [weak self] in
             self?.photoTimedOut(generation: generation)
         }
     }
@@ -411,21 +448,31 @@ final class CaptureController {
     // MARK: - Check with Claude
 
     /// Every photo goes to Claude (or the local rules offline): accept, or retake up to `maxAttempts`.
+    /// ID card: meanwhile the card is straightened for the final screen and the MRZ (Claude gets the whole frame).
     private func checkPhoto(_ image: UIImage, mode: CaptureMode) {
         isChecking = true
         attempts += 1
+        pauseAnalysis()
         say(Spoken.photoTakenChecking, .important, "check.taken")
         startWaitingFeedback()
         let generation = generation
         checkID += 1
         let checkID = checkID
+        let quad = mode == .document ? quadAtCapture : nil
+        // The Task is only for the awaits: the verdict is spoken from a GCD block (see MainQueue).
         Task { [weak self, checker] in
+            async let straightened = CardStraightener.straighten(image, quad: quad)
             let result = await checker.check(image: image, mode: mode, context: .captured)
-            self?.photoChecked(result, image: image, mode: mode, generation: generation, checkID: checkID)
+            let card = await straightened
+            guard let self else { return }
+            MainQueue.async {
+                self.photoChecked(result, image: image, straightened: card, mode: mode, generation: generation, checkID: checkID)
+            }
         }
     }
 
-    private func photoChecked(_ result: CheckResult, image: UIImage, mode: CaptureMode, generation: Int, checkID: Int) {
+    private func photoChecked(_ result: CheckResult, image: UIImage, straightened: UIImage?, mode: CaptureMode,
+                              generation: Int, checkID: Int) {
         // Started over meanwhile, or not the latest check: drop it.
         guard generation == self.generation, checkID == self.checkID, isChecking else { return }
         stopWaitingFeedback()
@@ -442,7 +489,7 @@ final class CaptureController {
         lastVerdict = "\(result.offline ? "offline" : "Claude"): \(verdict.ok ? "ok" : verdict.problem ?? "not ok")"
             + (side.map { " \($0.rawValue)" } ?? "") + " (try \(attempts))"
         let prefix = result.offline ? [Spoken.offlineCheck] : []
-        let photo = CapturedPhoto(image: image, mode: mode, check: result, cardSide: side)
+        let photo = CapturedPhoto(image: image, mode: mode, check: result, cardSide: side, straightened: straightened)
 
         if verdict.ok {
             say((prefix + [Spoken.photoAccepted]).joined(separator: " "), .important, "verdict.ok")
@@ -453,6 +500,7 @@ final class CaptureController {
             // Retake: guidance resumes with the next frame.
             readySince = nil
             lastHelpAt = Self.now()
+            resumeAnalysis()
         } else {
             say((prefix + [verdict.action, Spoken.movingOn]).joined(separator: " "), .important,
                 "verdict.movingOn.\(verdict.problem ?? "other")")
@@ -460,27 +508,24 @@ final class CaptureController {
         }
     }
 
-    /// While waiting for the verdict: a light tick every 1.5 s, and "Still checking." once after 5 s.
+    /// While waiting for the verdict: a light tick every 1.5 s (nothing else vibrates meanwhile),
+    /// and "Still checking." once after 5 s.
     private func startWaitingFeedback() {
-        waitingFeedback?.cancel()
-        waitingFeedback = Task { [weak self] in
-            let started = Self.now()
-            var saidStillChecking = false
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(CaptureTuning.waitTickInterval))
-                guard !Task.isCancelled, let self else { return }
-                (self.guidance as? FlowGuidance)?.waitingTick()
-                if !saidStillChecking, Self.now() - started >= CaptureTuning.stillCheckingAfter {
-                    saidStillChecking = true
-                    self.say(Spoken.stillChecking, .important, "check.still")
-                }
-            }
+        waitStartedAt = Self.now()
+        saidStillChecking = false
+        waitTicker.start(every: CaptureTuning.waitTickInterval) { [weak self] in self?.waitingTick() }
+    }
+
+    private func waitingTick() {
+        (guidance as? FlowGuidance)?.waitingTick()
+        if !saidStillChecking, Self.now() - waitStartedAt >= CaptureTuning.stillCheckingAfter {
+            saidStillChecking = true
+            say(Spoken.stillChecking, .important, "check.still")
         }
     }
 
     private func stopWaitingFeedback() {
-        waitingFeedback?.cancel()
-        waitingFeedback = nil
+        waitTicker.stop()
     }
 
     /// No photo for `stuckAfter` seconds: send the current frame to Claude and say what's in the way.
@@ -498,7 +543,8 @@ final class CaptureController {
             }
             Task { [weak self, checker] in
                 let result = await checker.check(image: frame, mode: mode, context: .stuck)
-                self?.helpArrived(result, generation: generation)
+                guard let self else { return }
+                MainQueue.async { self.helpArrived(result, generation: generation) }
             }
         }
     }
@@ -522,13 +568,56 @@ final class CaptureController {
     // MARK: - Status
 
     private func statusChanged(_ newStatus: CameraStatus) {
-        if newStatus == .running { previewRefresh += 1 }
+        switch newStatus {
+        case .switching: beginSwitch()
+        case .running:
+            previewRefresh += 1
+            endSwitch()
+        default: endSwitch()
+        }
         guard newStatus != status else { return }
         status = newStatus
         print("[Capture] camera \(newStatus)")
         if newStatus == .denied {
             say(Spoken.cameraOff, .important, "camera.denied")
         }
+    }
+
+    // MARK: - Camera switch
+
+    /// Selfie → ID card: cover the preview with the last frame, blurred; if it takes long, tick and say so.
+    private func beginSwitch() {
+        guard !isSwitchingCamera else { return }
+        isSwitchingCamera = true
+        switchSnapshot = nil
+        switchStartedAt = Self.now()
+        lastSwitchTick = -.infinity
+        saidSwitching = false
+        camera.blurredSnapshot { [weak self] image in
+            guard let self, self.isSwitchingCamera else { return }
+            self.switchSnapshot = image
+        }
+        switchTicker.start(every: CaptureTuning.switchCheckInterval) { [weak self] in self?.switchTick() }
+    }
+
+    private func switchTick() {
+        let now = Self.now()
+        guard isSwitchingCamera, now - switchStartedAt >= CaptureTuning.slowSwitchAfter else { return }
+        if now - lastSwitchTick >= CaptureTuning.waitTickInterval {
+            lastSwitchTick = now
+            (guidance as? FlowGuidance)?.waitingTick()
+        }
+        // .hint: not over the step intro; if the voice is busy with it, the user isn't left in silence anyway.
+        if !saidSwitching {
+            saidSwitching = say(Spoken.switchingCamera(toBack: mode == .document), .hint, "camera.switching")
+        }
+    }
+
+    private func endSwitch() {
+        guard isSwitchingCamera else { return }
+        isSwitchingCamera = false
+        switchSnapshot = nil
+        switchTicker.stop()
     }
 
     private static func placeholderImage(for mode: CaptureMode) -> UIImage {
@@ -553,6 +642,7 @@ final class CaptureController {
         currentHint = nil
         hintSince = nil
         sideAtCapture = nil
+        quadAtCapture = nil
         lastFrameTime = nil
         lastAnalysis = nil
         fps = 0

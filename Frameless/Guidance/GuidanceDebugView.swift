@@ -24,8 +24,11 @@ final class GuidanceDebugModel {
     private(set) var isFeeding = false
     private(set) var isSimulating = false
 
-    @ObservationIgnored private var feedTask: Task<Void, Never>?
-    @ObservationIgnored private var simulationTask: Task<Void, Never>?
+    // Timer GCD, non Task: fanno parlare e vibrare (vedi MainQueue).
+    @ObservationIgnored private let feedTicker = MainTicker()
+    @ObservationIgnored private let simulationTicker = MainTicker()
+    @ObservationIgnored private var simulationStartedAt: TimeInterval = 0
+    @ObservationIgnored private var simulationFrom = (dx: 0.0, dy: 0.0, distance: 0.0)
 
     static let feedRate = 15.0             // Hz, come la fotocamera di A
     static let simulationDuration = 6.0    // s da errore grande a zero
@@ -83,49 +86,46 @@ final class GuidanceDebugModel {
         if !isFeeding { start() }
         isSimulating = true
 
+        simulationFrom = from
+        simulationStartedAt = ProcessInfo.processInfo.systemUptime
+        simulationTicker.start(every: 1 / 30) { [weak self] in self?.simulationStep() }
+    }
+
+    /// 30 volte al secondo: valori da `simulationFrom` a zero in `simulationDuration`, poi fermo, poi lockOn.
+    private func simulationStep() {
+        let elapsed = ProcessInfo.processInfo.systemUptime - simulationStartedAt
         let duration = GuidanceDebugModel.simulationDuration
-        let hold = GuidanceDebugModel.holdBeforeLock
-        simulationTask = Task { [weak self] in
-            let fps = 30.0
-            let steps = Int(duration * fps)
-            let frameNanos = UInt64(1_000_000_000 / fps)
-            for step in 0...steps {
-                guard !Task.isCancelled, let model = self else { return }
-                let k = 1 - Double(step) / Double(steps)   // 1 → 0
-                model.dx = from.dx * k
-                model.dy = from.dy * k
-                model.distance = from.distance * k
-                try? await Task.sleep(nanoseconds: frameNanos)
-            }
-            guard !Task.isCancelled, let model = self else { return }
-            model.ready = true
-            try? await Task.sleep(nanoseconds: UInt64(hold * 1_000_000_000))
-            guard !Task.isCancelled, let model = self else { return }
-            model.lockOn()
+        if elapsed < duration {
+            let k = 1 - elapsed / duration   // 1 → 0
+            dx = simulationFrom.dx * k
+            dy = simulationFrom.dy * k
+            distance = simulationFrom.distance * k
+        } else if elapsed < duration + GuidanceDebugModel.holdBeforeLock {
+            dx = 0
+            dy = 0
+            distance = 0
+            ready = true
+        } else {
+            lockOn()
         }
     }
 
     private func startFeed() {
         guard !isFeeding else { return }
         isFeeding = true
-        let nanos = UInt64(1_000_000_000 / GuidanceDebugModel.feedRate)
-        feedTask = Task { [weak self] in
-            while !Task.isCancelled, let model = self {
-                model.engine.update(model.position)
-                try? await Task.sleep(nanoseconds: nanos)
-            }
+        feedTicker.start(every: 1 / GuidanceDebugModel.feedRate) { [weak self] in
+            guard let self else { return }
+            engine.update(position)
         }
     }
 
     private func stopFeed() {
-        feedTask?.cancel()
-        feedTask = nil
+        feedTicker.stop()
         isFeeding = false
     }
 
     private func cancelSimulation() {
-        simulationTask?.cancel()
-        simulationTask = nil
+        simulationTicker.stop()
         isSimulating = false
     }
 }

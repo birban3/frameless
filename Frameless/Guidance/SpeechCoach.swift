@@ -57,6 +57,9 @@ final class SpeechCoach {
     private(set) var lastSpoken = ""
 
     private let synthesizer = AVSpeechSynthesizer()
+    /// Scelta una volta sola: la selezione della voce (AXCoreUtilities) chiamata da dentro un Task
+    /// dà "unsafeForcedSync called from Swift Concurrent context" su iOS 26.
+    @ObservationIgnored private let voice = AVSpeechSynthesisVoice(language: Spoken.language)
     @ObservationIgnored private let delegate = SynthesizerDelegate()
     @ObservationIgnored private var candidate: Phrase?
     @ObservationIgnored private var candidateSince: TimeInterval = 0
@@ -175,7 +178,7 @@ final class SpeechCoach {
             }
             activateAudioSessionIfNeeded()
             let utterance = AVSpeechUtterance(string: message)
-            utterance.voice = AVSpeechSynthesisVoice(language: Spoken.language)
+            utterance.voice = voice
             utterance.rate = SpeechTuning.rate
             pendingPriority = max(pendingPriority, priority)
             synthesizer.speak(utterance)
@@ -229,7 +232,7 @@ final class SpeechCoach {
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 }
 
-/// Riporta sul main actor la fine (o l'interruzione) di ogni frase.
+/// Riporta sul main thread (GCD, non un Task: vedi MainQueue) la fine o l'interruzione di ogni frase.
 private nonisolated final class SynthesizerDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     var onDone: (@MainActor () -> Void)?
 
@@ -243,6 +246,6 @@ private nonisolated final class SynthesizerDelegate: NSObject, AVSpeechSynthesiz
 
     private func ended() {
         let onDone = onDone
-        Task { @MainActor in onDone?() }
+        MainQueue.async { onDone?() }
     }
 }
