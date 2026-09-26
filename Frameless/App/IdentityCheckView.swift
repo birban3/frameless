@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Root screen: intro → selfie → ID card (one side, then the other) → done.
+/// Root screen: intro → selfie → ID card (one side, then the other) → details (yes / no) → done.
 struct IdentityCheckView: View {
     let guidance: any GuidanceOutput
 
     @State private var flow = FlowController()
     @State private var capture = CaptureController()
+    @State private var confirm = ConfirmController()
     @State private var showDebugMenu = false
 
     var body: some View {
@@ -17,15 +18,22 @@ struct IdentityCheckView: View {
     @ViewBuilder private var content: some View {
         switch flow.state {
         case .intro: introScreen
-        case .done: doneScreen
+        case .confirm: ConfirmScreen(confirm: confirm, onStartOver: startOver)
+        case .done:
+            ResultScreen(flow: flow, onReadAgain: readOut, onStartOver: startOver, onDebug: { showDebugMenu = true })
         // One branch for every capture step, so SwiftUI keeps the same screen (and camera preview layer):
         // a new preview layer per step came up black, with the camera still running behind it.
-        case .selfie, .cardFirstSide, .cardSecondSide:
+        case .selfie, .cardFirstSide, .cardSecondSide, .rescanBack:
             CaptureScreen(mode: flow.state.captureMode ?? .selfie, title: captureTitle, capture: capture, onStartOver: startOver)
         }
     }
 
-    /// Clears the photos and restarts the check from the selfie, from any step.
+    /// Speech recognition and microphone permissions first (only the first time), then the selfie.
+    private func begin() {
+        confirm.requestPermissions { [flow] _ in flow.start() }
+    }
+
+    /// Clears everything and restarts the check from the selfie, from any step.
     private func startOver() {
         let wasSelfie = flow.state == .selfie
         flow.start()
@@ -41,16 +49,48 @@ struct IdentityCheckView: View {
             capture.stop()
             guidance.stop()
         }
+        if state != .confirm { confirm.stop() }
         if let phrase = state.announcement {
             guidance.speak(phrase)
         }
+        switch state {
+        case .confirm: startConfirm()
+        case .done: readOut()
+        default: break
+        }
+    }
+
+    private func startConfirm() {
+        confirm.start(front: flow.cardFront?.displayImage, back: flow.cardBack?.displayImage, guidance: guidance) { outcome in
+            switch outcome {
+            case .confirmed(let data):
+                let (selfie, front, back) = (flow.selfie?.image, flow.cardFront?.displayImage, flow.cardBack?.displayImage)
+                Task { await IdentityStore.save(data, selfie: selfie, front: front, back: back) }
+                flow.confirmed(data)
+            case .rejected:
+                flow.rejected()
+            case .unreadable:
+                guidance.speak(Spoken.couldNotRead)
+                flow.unreadable()
+            }
+        }
+    }
+
+    /// Everything on the final screen, aloud.
+    private func readOut() {
+        guidance.speak(Spoken.fullReadout(flow.identity, expired: flow.identity?.isExpired() ?? false))
     }
 
     // MARK: - Screens
 
     private var introScreen: some View {
         VStack(spacing: 24) {
-            debugButton
+            HStack {
+                Spacer()
+                Button(ScreenText.debug) { showDebugMenu = true }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             Text(ScreenText.appName)
                 .font(.largeTitle.bold())
@@ -59,7 +99,7 @@ struct IdentityCheckView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             Spacer()
-            Button(action: flow.start) {
+            Button(action: begin) {
                 Text(ScreenText.start)
                     .font(.title.bold())
                     .frame(maxWidth: .infinity, minHeight: 200)
@@ -74,71 +114,10 @@ struct IdentityCheckView: View {
         switch flow.state {
         case .cardFirstSide: ScreenText.documentTitle
         case .cardSecondSide: ScreenText.cardSecondSideTitle
+        case .rescanBack: ScreenText.cardBackAgainTitle
         default: ScreenText.selfieTitle
         }
     }
-
-    private var doneScreen: some View {
-        VStack(spacing: 24) {
-            debugButton
-            Text(ScreenText.allDone)
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 12) {
-                thumbnail(flow.selfie?.image, label: ScreenText.selfieTitle)
-                thumbnail(flow.cardFirstSide?.displayImage, label: Self.cardLabel(flow.cardFirstSide?.cardSide))
-                thumbnail(flow.cardSecondSide?.displayImage, label: Self.cardLabel(flow.cardSecondSide?.cardSide))
-            }
-            Spacer()
-            Button(action: startOver) {
-                Text(ScreenText.restart)
-                    .font(.title.bold())
-                    .frame(maxWidth: .infinity, minHeight: 120)
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityHint(ScreenText.restartHint)
-        }
-        .padding()
-    }
-
-    // MARK: - Pieces
-
-    private var debugButton: some View {
-        HStack {
-            Spacer()
-            Button(ScreenText.debug) { showDebugMenu = true }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private static func cardLabel(_ side: CardSide?) -> String {
-        switch side {
-        case .front: ScreenText.cardFront
-        case .back: ScreenText.cardBack
-        case nil: ScreenText.cardUnknownSide
-        }
-    }
-
-    private func thumbnail(_ image: UIImage?, label: String) -> some View {
-        VStack {
-            Group {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    Rectangle().fill(.quaternary)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: 240)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            Text(label).font(.caption)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ScreenText.photoLabel(label, missing: image == nil))
-    }
-
 }
 
 #Preview {

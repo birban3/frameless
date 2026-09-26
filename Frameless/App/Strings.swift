@@ -14,7 +14,79 @@ nonisolated enum Spoken {
     static let selfieDone = "Great, your selfie is done."
     static let documentIntro = "Step 2 of 3: your ID card. Place the card on a table and hold the phone above it."
     static let turnCardOver = "Good. Now turn the card over."
-    static let finished = "All photos are taken."
+    static let confirmIntro = "Step 3 of 3: your details. Reading the card, one moment."
+
+    // Details (step 3)
+    static let stillReading = "Still reading."
+    static let couldNotRead = "I couldn't read the card."
+    static let scanBackAgain = "Let's scan the back of the card again."
+    static let sayYesOrNo = "Is this correct? Say yes or no."
+    static let tapYesOrNo = "You can also tap Yes or No at the bottom of the screen."
+    static let tapOnlyYesOrNo = "Is this correct? Tap Yes or No at the bottom of the screen."
+    static let identityComplete = "Identity check complete."
+    static let savedOnPhone = "Your details are saved on this phone only."
+    static let doubleCheck = "Please double-check them: the card's code could not confirm them."
+    static let detailsNotRead = "The details could not be read. They will need a manual check."
+
+    static func expired(_ date: CalendarDate) -> String {
+        "This card expired in \(monthName(date.month)) \(date.year)."
+    }
+
+    /// "Bianca Rossi, born 30 December 1964, document C, A, 0, …, valid until 2032."
+    static func detailsSummary(_ data: IdentityData) -> String {
+        var parts = ["\(fullName(data))"]
+        if let birth = data.birthDate { parts.append("born \(spoken(birth))") }
+        parts.append("document \(spelled(data.documentNumber))")
+        if let expiry = data.expiryDate { parts.append("valid until \(expiry.year)") }
+        return parts.joined(separator: ", ") + "."
+    }
+
+    /// Everything, field by field, for the final screen.
+    static func fullReadout(_ data: IdentityData?, expired: Bool) -> String {
+        guard let data else { return [identityComplete, detailsNotRead].joined(separator: " ") }
+        var parts = [identityComplete, savedOnPhone]
+        parts.append("Name: \(fullName(data)).")
+        if let birth = data.birthDate { parts.append("Born on \(spoken(birth)).") }
+        if !data.sex.isEmpty { parts.append("Sex: \(sexName(data.sex)).") }
+        if !data.nationality.isEmpty { parts.append("Nationality: \(nationalityName(data.nationality)).") }
+        parts.append("Document number: \(spelled(data.documentNumber)).")
+        if let expiry = data.expiryDate { parts.append("Valid until \(spoken(expiry)).") }
+        if expired { parts.append("This card has expired.") }
+        if !data.verified { parts.append(doubleCheck) }
+        return parts.joined(separator: " ")
+    }
+
+    static func fullName(_ data: IdentityData) -> String {
+        [data.givenNames, data.surname].filter { !$0.isEmpty }.map { $0.capitalized }.joined(separator: " ")
+    }
+
+    /// "30 December 1964".
+    static func spoken(_ date: CalendarDate) -> String {
+        "\(date.day) \(monthName(date.month)) \(date.year)"
+    }
+
+    /// One character at a time, so letters and digits are read out one by one.
+    static func spelled(_ text: String) -> String {
+        text.map(String.init).joined(separator: ", ")
+    }
+
+    static func sexName(_ code: String) -> String {
+        switch code {
+        case "F": "female"
+        case "M": "male"
+        default: "not specified"
+        }
+    }
+
+    static func nationalityName(_ code: String) -> String {
+        code == "ITA" ? "Italian" : spelled(code)
+    }
+
+    static func monthName(_ month: Int) -> String {
+        let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                     "October", "November", "December"]
+        return (1...12).contains(month) ? names[month - 1] : "month \(month)"
+    }
 
     // Photo check
     static let photoTakenChecking = "Photo taken. Checking it, one moment."
@@ -112,15 +184,15 @@ nonisolated enum ScreenText {
     static let appName = "Frameless"
     static let tagline = "Selfie and ID photo, guided by vibration and voice."
     static let start = "Start identity check"
-    static let startHint = "Takes a selfie, then a photo of your ID card."
+    static let startHint = "Takes a selfie and photos of your ID card, then reads your details for you to confirm."
 
     // Capture
     static let selfieTitle = "Selfie"
     static let documentTitle = "ID card"
     static let cardSecondSideTitle = "ID card, other side"
+    static let cardBackAgainTitle = "ID card, back"
     static let cardFront = "ID card front"
     static let cardBack = "ID card back"
-    static let cardUnknownSide = "ID card"
     static let startOver = "Start over"
     static let startOverHint = "Restarts the identity check from the selfie."
     static let cameraOff = "Camera access is off."
@@ -130,11 +202,38 @@ nonisolated enum ScreenText {
     static func cameraError(_ message: String) -> String { "Camera error: \(message)" }
     static let switchingCamera = "Switching camera…"
 
+    // Details (step 3)
+    static let stepThree = "Step 3 of 3"
+    static let confirmTitle = "Your details"
+    static let readingCard = "Reading the card…"
+    static let listening = "Listening: say yes or no"
+    static let yes = "Yes"
+    static let no = "No"
+    static let yesHint = "The details are correct. Saves them on this phone."
+    static let noHint = "The details are wrong. Scans the back of the card again."
+    static let surname = "Surname"
+    static let givenNames = "Name"
+    static let birthDate = "Date of birth"
+    static let sex = "Sex"
+    static let nationality = "Nationality"
+    static let documentNumber = "Document number"
+    static let expiryDate = "Valid until"
+    static let expired = "Expired"
+    static let verified = "Read from the card's code: all checks passed."
+    static let notVerified = "Not confirmed by the card's code: please double-check."
+
     // Done
-    static let allDone = "All done"
-    static let restart = "Restart"
-    static let restartHint = "Starts the identity check again from the selfie."
+    static let resultTitle = "Identity check complete"
+    static let savedOnPhone = "Saved on this phone only."
+    static let detailsNotRead = "Details not read: manual check needed."
+    static let readAgain = "Read again"
+    static let readAgainHint = "Reads all the details aloud again."
     static func photoLabel(_ name: String, missing: Bool) -> String { missing ? "\(name) photo missing" : "\(name) photo" }
+    /// "30 Dec 1964" on screen (the voice says the full month).
+    static func date(_ date: CalendarDate?) -> String {
+        guard let date else { return "–" }
+        return "\(date.day) \(String(Spoken.monthName(date.month).prefix(3))) \(date.year)"
+    }
 
     // Debug
     static let debug = "Debug"

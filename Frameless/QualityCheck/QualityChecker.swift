@@ -26,6 +26,10 @@ nonisolated enum QualityTuning {
     static let imageMaxSide: CGFloat = 1024
     static let jpegQuality: CGFloat = 0.8
 
+    /// Reading the card's details (fallback when the MRZ check digits don't match): slower, bigger images.
+    static let readingTimeout: TimeInterval = 20
+    static let readingImageMaxSide: CGFloat = 1600
+
     static let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     static let apiVersion = "2023-06-01"
 }
@@ -36,21 +40,27 @@ nonisolated enum QualityTuning {
 nonisolated final class QualityChecker: Sendable {
     private let apiKey: String?
     private let session: URLSession
+    private let readingSession: URLSession
 
     init(bundle: Bundle = .main) {
         apiKey = Self.loadKey(from: bundle)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = QualityTuning.timeout
-        configuration.timeoutIntervalForResource = QualityTuning.timeout
-        session = URLSession(configuration: configuration)
+        session = Self.session(timeout: QualityTuning.timeout)
+        readingSession = Self.session(timeout: QualityTuning.readingTimeout)
         print("[Quality] API key \(apiKey == nil ? "missing: local rules only" : "found")")
+    }
+
+    private static func session(timeout: TimeInterval) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
+        return URLSession(configuration: configuration)
     }
 
     /// Never throws: any failure falls back to the local rules (`offline = true`).
     @concurrent
     func check(image: UIImage, mode: CaptureMode, context: CheckContext) async -> CheckResult {
         let started = Date()
-        guard let apiKey, let jpeg = Self.jpeg(image, mirrored: mode == .selfie) else {
+        guard let apiKey, let jpeg = Self.jpeg(image, mirrored: mode == .selfie, maxSide: QualityTuning.imageMaxSide) else {
             return CheckResult(verdict: LocalQualityRules.verdict(for: image, mode: mode), offline: true)
         }
         do {
@@ -78,6 +88,40 @@ nonisolated final class QualityChecker: Sendable {
         }
     }
 
+    /// The holder's details read by Claude from the card photos. nil = no key, offline, or unreadable.
+    /// Never logs the details.
+    @concurrent
+    func readCard(front: UIImage?, back: UIImage?) async -> IdentityData? {
+        let images = [front, back].compactMap { $0 }.compactMap {
+            Self.jpeg($0, mirrored: false, maxSide: QualityTuning.readingImageMaxSide)
+        }
+        guard let apiKey, !images.isEmpty else { return nil }
+        let started = Date()
+        var content: [[String: Any]] = images.map {
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
+        }
+        content.append(["type": "text", "text": CardReadingPrompt.task])
+        do {
+            let body = CardReadingPrompt.requestBody(model: QualityTuning.model, maxTokens: QualityTuning.maxTokens, content: content)
+            let reading = try JSONDecoder().decode(CardReading.self, from: try await post(body, key: apiKey, session: readingSession))
+            print(String(format: "[Identity] Claude read the card: readable=%@ (%.1f s)", reading.readable ? "yes" : "no",
+                         Date().timeIntervalSince(started)))
+            guard reading.readable else { return nil }
+            let data = IdentityData(
+                surname: reading.surname.uppercased(), givenNames: reading.given_names.uppercased(),
+                documentNumber: reading.document_number.uppercased().filter { $0.isLetter || $0.isNumber },
+                birthDate: CalendarDate(iso: reading.birth_date),
+                sex: ["M", "F"].contains(reading.sex.uppercased()) ? reading.sex.uppercased() : "",
+                nationality: reading.nationality.uppercased(),
+                expiryDate: CalendarDate(iso: reading.expiry_date),
+                source: .claude, verified: false)
+            return data.isUsable ? data : nil
+        } catch {
+            print("[Identity] Claude couldn't read the card (\(error))")
+            return nil
+        }
+    }
+
     // MARK: - Claude
 
     private func askClaude(jpeg: Data, mode: CaptureMode, context: CheckContext, key: String) async throws -> QualityVerdict {
@@ -99,8 +143,14 @@ nonisolated final class QualityChecker: Sendable {
     }
 
     private func send(content: [[String: Any]], key: String) async throws -> QualityVerdict {
+        let body = QualityPrompt.requestBody(model: QualityTuning.model, maxTokens: QualityTuning.maxTokens, content: content)
+        return try JSONDecoder().decode(QualityVerdict.self, from: try await post(body, key: key, session: session))
+    }
+
+    /// One Messages API call; returns the JSON text of the answer.
+    private func post(_ body: [String: Any], key: String, session: URLSession) async throws -> Data {
         let model = QualityTuning.model
-        var request = URLRequest(url: QualityTuning.endpoint, timeoutInterval: QualityTuning.timeout)
+        var request = URLRequest(url: QualityTuning.endpoint, timeoutInterval: session.configuration.timeoutIntervalForRequest)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue(key, forHTTPHeaderField: "x-api-key")
@@ -108,8 +158,7 @@ nonisolated final class QualityChecker: Sendable {
         if let beta = QualityPrompt.betaHeader(model: model) {
             request.setValue(beta, forHTTPHeaderField: "anthropic-beta")
         }
-        request.httpBody = try JSONSerialization.data(
-            withJSONObject: QualityPrompt.requestBody(model: model, maxTokens: QualityTuning.maxTokens, content: content))
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -121,7 +170,7 @@ nonisolated final class QualityChecker: Sendable {
         // A refusal (even after the fallback) may not match the schema: don't read it.
         guard message.stop_reason != "refusal" else { throw CheckError.refused }
         let text = message.content.filter { $0.type == "text" }.compactMap(\.text).joined()
-        return try JSONDecoder().decode(QualityVerdict.self, from: Data(text.utf8))
+        return Data(text.utf8)
     }
 
     private nonisolated struct APIMessage: Decodable {
@@ -155,12 +204,12 @@ nonisolated final class QualityChecker: Sendable {
         return key
     }
 
-    /// Longest side ≤ `imageMaxSide`, JPEG. The selfie is mirrored, like a mirror, so Claude's
+    /// Longest side ≤ `maxSide`, JPEG. The selfie is mirrored, like a mirror, so Claude's
     /// left/right match the app's directions (see `QualityPrompt`). CoreGraphics + ImageIO only:
     /// UIKit drawing off the main thread forced syncs to main. Photos are video frames, already upright.
-    private static func jpeg(_ image: UIImage, mirrored: Bool) -> Data? {
+    private static func jpeg(_ image: UIImage, mirrored: Bool, maxSide: CGFloat) -> Data? {
         guard let source = image.cgImage else { return nil }
-        let scale = min(1, QualityTuning.imageMaxSide / CGFloat(max(source.width, source.height)))
+        let scale = min(1, maxSide / CGFloat(max(source.width, source.height)))
         let width = max(1, Int((CGFloat(source.width) * scale).rounded()))
         let height = max(1, Int((CGFloat(source.height) * scale).rounded()))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,

@@ -620,15 +620,23 @@ final class CaptureController {
         switchTicker.stop()
     }
 
+    /// Simulator stand-in for a photo. The ID card one carries the ICAO 9303 example MRZ (fictional
+    /// "Utopia" data, expired 2012), so step 3 can be tried without a camera.
     private static func placeholderImage(for mode: CaptureMode) -> UIImage {
-        let size = CGSize(width: 600, height: mode == .selfie ? 800 : 380)
+        let size = CGSize(width: 1000, height: mode == .selfie ? 1333 : 630)
         return UIGraphicsImageRenderer(size: size).image { context in
-            UIColor.systemGray.setFill()
+            (mode == .selfie ? UIColor.systemGray : UIColor(white: 0.9, alpha: 1)).setFill()
             context.fill(CGRect(origin: .zero, size: size))
-            (mode.rawValue.uppercased() as NSString).draw(
-                at: CGPoint(x: 24, y: 24),
-                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 48), .foregroundColor: UIColor.white]
-            )
+            let ink: UIColor = mode == .selfie ? .white : .black
+            (mode.rawValue.uppercased() + " (TEST)" as NSString).draw(
+                at: CGPoint(x: 40, y: 40), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 48), .foregroundColor: ink])
+            guard mode == .document else { return }
+            let mrz = ["I<UTOD231458907<<<<<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<6", "ERIKSSON<<ANNA<MARIA<<<<<<<<<<"]
+            let font = UIFont(name: "Courier-Bold", size: 50) ?? .monospacedSystemFont(ofSize: 50, weight: .bold)
+            for (index, line) in mrz.enumerated() {
+                (line as NSString).draw(at: CGPoint(x: 40, y: 380 + CGFloat(index) * 70),
+                                        withAttributes: [.font: font, .foregroundColor: ink])
+            }
         }
     }
 

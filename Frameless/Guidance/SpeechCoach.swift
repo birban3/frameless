@@ -218,15 +218,19 @@ final class SpeechCoach {
 
     private func activateAudioSessionIfNeeded() {
         guard !audioSessionReady else { return }
-        let session = AVAudioSession.sharedInstance()
         do {
-            // .playback: si sente anche con il tasto silenzioso attivo.
-            try session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers])
-            try session.setActive(true)
+            try Self.useAudioSessionForSpeech()
             audioSessionReady = true
         } catch {
             print("[Guidance] audio session non configurata: \(error)")
         }
+    }
+
+    /// .playback: si sente anche con il tasto silenzioso attivo. AnswerListener la rimette così dopo aver ascoltato.
+    nonisolated static func useAudioSessionForSpeech() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers])
+        try session.setActive(true)
     }
 
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
