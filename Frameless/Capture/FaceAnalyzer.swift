@@ -7,29 +7,47 @@ import Vision
 /// Selfie tuning. Coordinates are normalized to the frame as the user sees it
 /// (front camera, mirrored), origin top-left.
 ///
-/// The selfie needs the whole face inside the photo and big enough to read, not a precise spot:
-/// dx / dy / distance are exactly 0 anywhere inside that zone and grow only when the face is cut
-/// by an edge, too small or too big. (B's voice moves to the next axis only inside its 0.1 dead
-/// zone, so a zone instead of a point also lets it get past "closer / farther".)
+/// Position: dx / dy / distance are exactly 0 while the face centre is in the central zone, the
+/// whole face is inside the frame and its width is in range; they grow only outside that.
+/// (B's voice moves to the next axis only inside its 0.1 dead zone, so a zone instead of a point
+/// also lets it get past "closer / farther".)
 nonisolated enum FaceTuning {
+    // Zone
+    /// Face centre, horizontally: the central 35% of the frame…
+    static let centerX: ClosedRange<Double> = 0.325...0.675
+    /// …and vertically (0 = top).
+    static let centerY: ClosedRange<Double> = 0.35...0.55
     /// Space kept free on every edge of the frame.
     static let edgeMargin: Double = 0.05
     /// Vision's box stops at the eyebrows and is tight on the sides: grow it by this fraction of
     /// its size on every side, so forehead, chin and ears count as "the whole face".
     static let facePadding: Double = 0.25
     /// Face width (Vision box, fraction of the frame width): below = too small to read, above = too close.
-    static let minWidth: Double = 0.25
+    static let minWidth: Double = 0.28
     static let maxWidth: Double = 0.6
-    /// How far past an edge maps to ±1 on dx / dy.
+    /// How far outside the zone maps to ±1 on dx / dy.
     static let edgeRange: Double = 0.25
     /// How far outside [minWidth, maxWidth] maps to ±1 on distance.
     static let sizeRange: Double = 0.25
     /// |dx|, |dy|, |distance| must all be below this for `ready`.
     static let alignedTolerance: Double = 0.12
-    /// Max head turn left/right, in degrees, for `ready`.
-    static let maxYawDegrees: Double = 15
-    /// Min `faceCaptureQuality` (0…1) for `ready`.
-    static let minCaptureQuality: Double = 0.3
+
+    // Ready: loose enough for a phone held by hand. The overlay's "blocked by" shows which one bites.
+    /// Head turned left/right, tilted sideways, up/down (degrees).
+    static let maxYawDegrees: Double = 20
+    static let maxRollDegrees: Double = 20
+    static let maxPitchDegrees: Double = 12
+    /// Sign of Vision's pitch when the phone is BELOW eye level (face seen from below). Flip if the test says otherwise.
+    static let pitchSignWhenPhoneLow: Double = -1
+    /// Phone's long axis away from vertical (CoreMotion gravity), degrees.
+    static let maxTiltFromUprightDegrees: Double = 15
+    /// Phone rotation speed (rad/s): above it the hand is moving and the photo would blur.
+    static let maxRotationRate: Double = 0.8
+    /// Min `faceCaptureQuality` (0…1).
+    static let minCaptureQuality: Double = 0.25
+    /// Mean luma of the face (0…255) below this: too dark.
+    static let darkFaceLuma: Double = 70
+
     /// Flip the sign of dx if the physical test shows left/right inverted.
     static let mirrorFrontX = false
 }
@@ -43,16 +61,21 @@ nonisolated enum FaceTuning {
 /// - dy < 0 → move the phone UP,    dy > 0 → move it DOWN
 /// - distance < 0 → too far (move closer), distance > 0 → too close
 ///
-/// In the mirrored selfie frame, a face cut by the right edge means the phone is
-/// too far left (like a hand mirror), so dx < 0. A face cut by the bottom edge
-/// means the phone is too high, so dy > 0.
+/// In the mirrored selfie frame, a face right of the zone means the phone is too far
+/// left (like a hand mirror), so dx < 0. A face below the zone means the phone is too
+/// high, so dy > 0.
 nonisolated final class FaceAnalyzer: FrameAnalyzer, @unchecked Sendable {
     private typealias T = FaceTuning
 
+    private let motion: MotionMonitor
     // Reused across frames; only touched on the video queue.
     private let handler = VNSequenceRequestHandler()
     private let facesRequest = VNDetectFaceRectanglesRequest()
     private let qualityRequest = VNDetectFaceCaptureQualityRequest()
+
+    init(motion: MotionMonitor) {
+        self.motion = motion
+    }
 
     func analyze(_ pixelBuffer: CVPixelBuffer) -> FrameAnalysis {
         let frameSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
@@ -67,35 +90,71 @@ nonisolated final class FaceAnalyzer: FrameAnalyzer, @unchecked Sendable {
         qualityRequest.inputFaceObservations = [face]
         try? handler.perform([qualityRequest], on: pixelBuffer, orientation: .up)
         let quality = qualityRequest.results?.first?.faceCaptureQuality.map(Double.init) ?? 0
-        let yaw = face.yaw.map { $0.doubleValue * 180 / .pi } ?? 0
 
-        // Flip Y to get top-left origin, as the user sees the frame, then pad to the whole face.
+        // Flip Y to get top-left origin, as the user sees the frame; pad to the whole face.
         let box = face.boundingBox
-        let wholeFace = CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
-            .insetBy(dx: -box.width * T.facePadding, dy: -box.height * T.facePadding)
+        let faceRect = CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
+        let wholeFace = faceRect.insetBy(dx: -box.width * T.facePadding, dy: -box.height * T.facePadding)
 
-        // How far the whole face goes past each edge margin (0 = inside).
+        // Position: the stronger of "centre outside its zone" and "face cut by an edge margin".
         let margin = T.edgeMargin
-        let cutLeft = max(0, margin - Double(wholeFace.minX))
-        let cutRight = max(0, Double(wholeFace.maxX) - (1 - margin))
-        let cutTop = max(0, margin - Double(wholeFace.minY))
-        let cutBottom = max(0, Double(wholeFace.maxY) - (1 - margin))
-
-        let dx = clampUnit(-(cutRight - cutLeft) / T.edgeRange) * (T.mirrorFrontX ? -1 : 1)
-        let dy = clampUnit((cutBottom - cutTop) / T.edgeRange)
+        let offsetX = Self.stronger(Self.outside(Double(faceRect.midX), T.centerX),
+                                    max(0, Double(wholeFace.maxX) - (1 - margin)) - max(0, margin - Double(wholeFace.minX)))
+        let offsetY = Self.stronger(Self.outside(Double(faceRect.midY), T.centerY),
+                                    max(0, Double(wholeFace.maxY) - (1 - margin)) - max(0, margin - Double(wholeFace.minY)))
+        let dx = clampUnit(-offsetX / T.edgeRange) * (T.mirrorFrontX ? -1 : 1)
+        let dy = clampUnit(offsetY / T.edgeRange)
         let width = Double(box.width)
-        let distance = width < T.minWidth ? clampUnit((width - T.minWidth) / T.sizeRange)
-            : width > T.maxWidth ? clampUnit((width - T.maxWidth) / T.sizeRange)
-            : 0
+        let distance = clampUnit(Self.outside(width, T.minWidth...T.maxWidth) / T.sizeRange)
         let aligned = abs(dx) < T.alignedTolerance && abs(dy) < T.alignedTolerance && abs(distance) < T.alignedTolerance
-        let facing = abs(yaw) < T.maxYawDegrees
 
-        result.position = Position(dx: dx, dy: dy, distance: distance,
-                                   ready: aligned && facing && quality >= T.minCaptureQuality)
+        // Everything else that keeps the photo from being taken, most important first.
+        let yaw = Self.degrees(face.yaw)
+        let roll = Self.degrees(face.roll)
+        let pitch = Self.degrees(face.pitch)
+        let attitude = motion.sample
+        let luma = meanLuma(of: pixelBuffer, in: faceRect)
+        var blockers: [ReadyBlocker] = []
+        if let attitude, attitude.tiltFromUprightDegrees > T.maxTiltFromUprightDegrees { blockers.append(.tilt) }
+        if abs(pitch) > T.maxPitchDegrees { blockers.append(.pitch) }
+        if abs(yaw) > T.maxYawDegrees { blockers.append(.yaw) }
+        if abs(roll) > T.maxRollDegrees { blockers.append(.roll) }
+        if luma < T.darkFaceLuma { blockers.append(.dark) }
+        if let attitude, attitude.rotationRate > T.maxRotationRate { blockers.append(.shake) }
+        if quality < T.minCaptureQuality { blockers.append(.quality) }
+
+        result.position = Position(dx: dx, dy: dy, distance: distance, ready: aligned && blockers.isEmpty)
         result.targetBox = wholeFace
-        result.hint = aligned && !facing ? .turnFace : nil
-        result.details = String(format: "quality %.2f  yaw %+.0f°  width %.2f", quality, yaw, width)
+        result.blockers = blockers
+        // A tilted phone is the root cause of most framing trouble: say it any time.
+        // The rest only once the face is in the zone (otherwise directions come first).
+        if blockers.contains(.tilt) {
+            result.hint = .holdUpright
+        } else if aligned, let first = blockers.first {
+            result.hint = switch first {
+            case .pitch: pitch * T.pitchSignWhenPhoneLow > 0 ? .raiseToEyeLevel : .lowerToEyeLevel
+            case .yaw, .roll: .faceThePhone
+            case .dark: .moreLight
+            default: .holdStill
+            }
+        }
+        result.details = String(format: "q %.2f yaw %+.0f roll %+.0f pitch %+.0f luma %.0f w %.2f",
+                                quality, yaw, roll, pitch, luma, width)
+            + (attitude.map { String(format: "\ntilt %.0f° rot %.2f", $0.tiltFromUprightDegrees, $0.rotationRate) } ?? "")
         return result
+    }
+
+    /// How far `value` is outside `range` (negative below, positive above, 0 inside).
+    private static func outside(_ value: Double, _ range: ClosedRange<Double>) -> Double {
+        value < range.lowerBound ? value - range.lowerBound : value > range.upperBound ? value - range.upperBound : 0
+    }
+
+    private static func stronger(_ a: Double, _ b: Double) -> Double {
+        abs(a) >= abs(b) ? a : b
+    }
+
+    private static func degrees(_ radians: NSNumber?) -> Double {
+        (radians?.doubleValue ?? 0) * 180 / .pi
     }
 }
 

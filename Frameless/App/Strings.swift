@@ -9,15 +9,24 @@ nonisolated enum Spoken {
     /// Language of the synthesized voice and of VoiceOver announcements.
     static let language = "en-US"
 
-    // Steps
-    static let selfieIntro = "Selfie. Hold the phone in front of your face."
-    static let documentIntro = "Now your ID card. Lay it flat and hold the phone above it."
+    // Steps ("Step N of 3": 1 selfie, 2 ID card, 3 confirm the data)
+    static let selfieIntro = "Step 1 of 3: your selfie. Hold the phone at eye level, in front of your face."
+    static let selfieDone = "Great, your selfie is done."
+    static let documentIntro = "Step 2 of 3: your ID card. Place the card on a table and hold the phone above it."
+    static let photoAccepted = "Photo accepted."
     static let finished = "Both photos are taken."
 
-    // Capture hints
+    // Capture hints: selfie
     static let noFace = "No face. Move the phone slowly."
+    static let faceThePhone = "Face the phone."
+    static let raiseToEyeLevel = "Raise the phone to eye level."
+    static let lowerToEyeLevel = "Lower the phone to eye level."
+    static let holdUpright = "Hold the phone upright."
+    static let moreLight = "More light, please."
+    static let holdStill = "Hold still."
+
+    // Capture hints: ID card
     static let noCard = "No card. Move the phone slowly."
-    static let turnFace = "Turn your face to the phone."
     static let holdFlat = "Hold the phone flat."
     static let glare = "Glare on the card. Tilt it slightly."
     static let backSide = "This is the back. Turn the card over."

@@ -1,9 +1,10 @@
 //
 //  SpeechCoach.swift
-//  Frameless — Guidance (B)
+//  Frameless — Guidance
 //
 //  La voce dice DA CHE PARTE muovere il TELEFONO (la vibrazione da sola non può).
 //  Parla poco: solo se lo stesso errore persiste, al massimo una frase ogni 1.5 s.
+//  Priorità: le direzioni non interrompono mai suggerimenti, esiti, conferme o verdetti.
 //
 
 import Foundation
@@ -24,13 +25,27 @@ enum SpeechTuning {
     static let repeatSamePhraseAfter = 3.0   // s: ripete la stessa istruzione solo dopo…
     static let holdStillAfter = 0.3          // s allineato prima di dire "hold still" (una volta sola)
     static let rate = AVSpeechUtteranceDefaultSpeechRate
+    /// Con VoiceOver non sappiamo quando finisce di parlare: stima della durata di una frase.
+    static let voiceOverSecondsPerCharacter = 0.07
+}
+
+/// Chi sta parlando decide chi può interrompere chi.
+enum SpeechPriority: Int, Comparable {
+    /// Istruzioni automatiche di direzione: si rinuncia se la voce è occupata.
+    case direction
+    /// Suggerimenti e frasi di stato della cattura: interrompono solo le direzioni.
+    case hint
+    /// Inizio passo, esiti, conferme, verdetti: mai interrotti; in coda tra loro.
+    case important
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 // MARK: - Coach
 
 @Observable
 final class SpeechCoach {
-    /// Voce guida on/off (istruzioni automatiche e "done"). speak(_:) di A parla sempre.
+    /// Voce guida on/off (istruzioni automatiche). speak(_:) parla sempre.
     var isEnabled = true
     /// Step corrente: cambia le parole delle istruzioni (selfie vs documento sul tavolo).
     var mode: CaptureMode = .selfie {
@@ -42,12 +57,32 @@ final class SpeechCoach {
     private(set) var lastSpoken = ""
 
     private let synthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private let delegate = SynthesizerDelegate()
     @ObservationIgnored private var candidate: Phrase?
     @ObservationIgnored private var candidateSince: TimeInterval = 0
     @ObservationIgnored private var lastSpokenPhrase: Phrase?
     @ObservationIgnored private var lastSpokenAt: TimeInterval = -Double.infinity
-    @ObservationIgnored private var speakingImportant = false
+    /// Frasi in coda nel sintetizzatore e priorità più alta tra quelle in coda.
+    @ObservationIgnored private var pending: Set<ObjectIdentifier> = []
+    @ObservationIgnored private var pendingPriority = SpeechPriority.direction
+    /// Con VoiceOver: fino a quando stimiamo che la voce sia occupata, e con che priorità.
+    @ObservationIgnored private var voiceOverBusyUntil: TimeInterval = 0
+    @ObservationIgnored private var voiceOverPriority = SpeechPriority.direction
+    /// Ultima volta che la voce ha iniziato o finito di parlare.
+    @ObservationIgnored private var lastActivityAt: TimeInterval = -Double.infinity
     @ObservationIgnored private var audioSessionReady = false
+
+    init() {
+        synthesizer.delegate = delegate
+        delegate.onDone = { [weak self] id in self?.utteranceEnded(id) }
+    }
+
+    /// Secondi da quando la voce ha smesso di parlare (0 mentre parla).
+    var secondsSinceLastSpeech: TimeInterval {
+        let now = Self.now()
+        if isBusy(now: now) { return 0 }
+        return max(0, now - max(lastActivityAt, voiceOverBusyUntil))
+    }
 
     /// Chiamata da GuidanceEngine a ogni Position, con valori già filtrati e con zona morta (0 = allineato).
     func observe(dx: Double, dy: Double, distance: Double, ready: Bool, now: TimeInterval) {
@@ -67,7 +102,7 @@ final class SpeechCoach {
             if phrase == .holdStill { return }   // "fermo" una volta sola finché resti allineato
             guard now - lastSpokenAt >= SpeechTuning.repeatSamePhraseAfter else { return }
         }
-        if say(text, important: false) {
+        if say(text, priority: .direction) {
             lastSpokenPhrase = phrase
         }
     }
@@ -86,21 +121,11 @@ final class SpeechCoach {
         return .holdStill
     }
 
-    /// Frase automatica importante (es. "done" dopo il lock-on): interrompe le istruzioni.
-    func announce(_ phrase: Phrase) {
-        resetGuidance()
-        guard isEnabled else { return }
-        if say(phrase.text(for: mode), important: true) {
-            lastSpokenPhrase = phrase
-        }
-    }
-
-    /// Niente più istruzioni. Interrompe solo una frase di guida, non "done" né un messaggio
-    /// di speak(_:), così A può chiamare stop() subito dopo lockOn() senza tagliare "done".
+    /// Niente più istruzioni. Interrompe solo una direzione, mai un suggerimento, un esito o un verdetto.
     func stopGuidance() {
         resetGuidance()
-        if synthesizer.isSpeaking && !speakingImportant {
-            synthesizer.stopSpeaking(at: .immediate)
+        if synthesizer.isSpeaking && pendingPriority == .direction {
+            cancelAll()
         }
     }
 
@@ -110,36 +135,69 @@ final class SpeechCoach {
         if !currentInstruction.isEmpty { currentInstruction = "" }
     }
 
-    /// important = true interrompe ciò che si sta dicendo; false rinuncia se la voce è occupata.
+    /// Dice `text` rispettando le priorità. false = rinunciato perché la voce è occupata da qualcosa di più importante.
     @discardableResult
-    func say(_ text: String, important: Bool) -> Bool {
+    func say(_ text: String, priority: SpeechPriority) -> Bool {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return false }
+        let now = Self.now()
 
         if UIAccessibility.isVoiceOverRunning {
             // Con VoiceOver attivo parla VoiceOver: niente seconda voce sovrapposta.
-            // Le istruzioni si mettono in coda dietro a ciò che VoiceOver sta dicendo.
+            let busy = now < voiceOverBusyUntil
+            if busy && priority < .important && priority <= voiceOverPriority { return false }
+            // Le frasi importanti si mettono in coda (mai tagliate); le altre interrompono solo direzioni.
+            let queue = priority == .important || (busy && voiceOverPriority >= priority)
             let announcement = NSAttributedString(string: message, attributes: [
                 .accessibilitySpeechLanguage: Spoken.language,
-                .accessibilitySpeechQueueAnnouncement: !important,
+                .accessibilitySpeechQueueAnnouncement: queue,
             ])
             UIAccessibility.post(notification: .announcement, argument: announcement)
+            let duration = Double(message.count) * SpeechTuning.voiceOverSecondsPerCharacter
+            voiceOverBusyUntil = (queue && busy ? voiceOverBusyUntil : now) + duration
+            voiceOverPriority = busy ? max(voiceOverPriority, priority) : priority
         } else {
             if synthesizer.isSpeaking {
-                guard important else { return false }
-                synthesizer.stopSpeaking(at: .immediate)
+                if priority == .important {
+                    // Tra frasi importanti: in coda. Su qualcosa di meno importante: lo taglia.
+                    if pendingPriority < .important { cancelAll() }
+                } else if priority > pendingPriority {
+                    cancelAll()
+                } else {
+                    return false
+                }
             }
             activateAudioSessionIfNeeded()
             let utterance = AVSpeechUtterance(string: message)
             utterance.voice = AVSpeechSynthesisVoice(language: Spoken.language)
             utterance.rate = SpeechTuning.rate
+            pending.insert(ObjectIdentifier(utterance))
+            pendingPriority = max(pendingPriority, priority)
             synthesizer.speak(utterance)
         }
 
-        speakingImportant = important
-        lastSpokenAt = ProcessInfo.processInfo.systemUptime
+        lastSpokenAt = now
+        lastActivityAt = now
         lastSpoken = message
         return true
+    }
+
+    // MARK: - Stato della voce
+
+    private func isBusy(now: TimeInterval) -> Bool {
+        !pending.isEmpty || now < voiceOverBusyUntil
+    }
+
+    private func cancelAll() {
+        pending.removeAll()   // i didCancel in arrivo non trovano più le frasi tagliate
+        pendingPriority = .direction
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    private func utteranceEnded(_ id: ObjectIdentifier) {
+        guard pending.remove(id) != nil else { return }
+        lastActivityAt = Self.now()
+        if pending.isEmpty { pendingPriority = .direction }
     }
 
     private func activateAudioSessionIfNeeded() {
@@ -153,5 +211,26 @@ final class SpeechCoach {
         } catch {
             print("[Guidance] audio session non configurata: \(error)")
         }
+    }
+
+    private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+}
+
+/// Riporta sul main actor la fine (o l'interruzione) di ogni frase.
+private nonisolated final class SynthesizerDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    var onDone: (@MainActor (ObjectIdentifier) -> Void)?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        ended(utterance)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        ended(utterance)
+    }
+
+    private func ended(_ utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        let onDone = onDone
+        Task { @MainActor in onDone?(id) }
     }
 }

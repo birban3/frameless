@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import UIKit
 
 nonisolated enum CameraStatus: Equatable, Sendable {
@@ -40,6 +41,8 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
 
     // videoQueue only
     private var frameHandler: (@Sendable (CVPixelBuffer) -> Void)?
+    private var pendingFrameCapture: (@MainActor @Sendable (UIImage?) -> Void)?
+    private let ciContext = CIContext()
 
     override init() {
         super.init()
@@ -88,6 +91,12 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
             if session.isRunning { session.stopRunning() }
             report(.idle)
         }
+    }
+
+    /// Turns the next video frame into the photo: no shutter latency, and it's the frame that was
+    /// just analysed as ready. Unmirrored on the front camera, like a normal photo.
+    func captureFrame(_ completion: @escaping @MainActor @Sendable (UIImage?) -> Void) {
+        videoQueue.async { self.pendingFrameCapture = completion }
     }
 
     /// Takes a full-quality photo. `completion` gets nil if the camera isn't running.
@@ -253,8 +262,15 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
     // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate (videoQueue)
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let frameHandler, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        frameHandler(pixelBuffer)
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if let completion = pendingFrameCapture {
+            pendingFrameCapture = nil
+            var image = CIImage(cvPixelBuffer: pixelBuffer)
+            if connection.isVideoMirrored { image = image.oriented(.upMirrored) }
+            let photo = ciContext.createCGImage(image, from: image.extent).map { UIImage(cgImage: $0) }
+            Task { @MainActor in completion(photo) }
+        }
+        frameHandler?(pixelBuffer)
     }
 }
 

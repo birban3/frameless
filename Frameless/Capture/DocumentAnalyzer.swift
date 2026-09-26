@@ -132,11 +132,14 @@ nonisolated final class DocumentAnalyzer: FrameAnalyzer, @unchecked Sendable {
                                    ready: aligned && flat && steady && noGlare && !isBackSide)
         result.targetQuad = card.corners
         result.targetBox = box
+        result.blockers = [(isBackSide, ReadyBlocker.backSide), (!noGlare, .glare), (!flat, .perspective), (!steady, .motion)]
+            .filter(\.0).map(\.1)
         // The wrong side matters wherever the card is; the rest only once it's framed.
         result.hint = isBackSide ? .backSide
             : !aligned ? nil
             : !noGlare ? .glare
             : !flat ? .holdFlat
+            : !steady ? .holdStill
             : nil
         result.details = String(format: "persp %.2f  glare %.3f  motion %.3f  ", card.perspective, glare, motion)
             + (isBackSide ? "BACK  " : "") + card.source

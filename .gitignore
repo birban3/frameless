@@ -9,3 +9,6 @@ build/
 
 # Secrets
 Secrets.xcconfig
+
+# API key (QualityCheck)
+Secrets.plist

@@ -7,6 +7,10 @@ import UIKit
 nonisolated enum CaptureTuning {
     /// How long `ready` must stay true before the photo is taken automatically.
     static let readyHoldSeconds: Double = 0.5
+    /// Photo = the next video frame (no shutter latency) instead of AVCapturePhotoOutput.
+    static let photoFromVideoFrame = true
+    /// Give up waiting for a photo after this long and keep guiding.
+    static let photoTimeout: Double = 2
     /// Max rate of `guidance.update(_:)` calls.
     static let maxGuidanceRate: Double = 15
     /// No target for this long → `guidance.stop()` (vibration off).
@@ -17,13 +21,18 @@ nonisolated enum CaptureTuning {
     static let noTargetSpeakInterval: Double = 3
     /// No spoken hint before this many seconds into a step, so the step intro isn't cut off.
     static let stepIntroGrace: Double = 4
+    /// Never leave the user alone: after this many seconds of silence (and not ready), say why.
+    static let silenceLimit: Double = 5
     /// Min seconds between "no target" log lines.
     static let noTargetLogInterval: Double = 1
+
     /// A `CaptureHint` is spoken once it has lasted `after` seconds, then at most every `every` seconds.
     static func hintTiming(_ hint: CaptureHint) -> (after: Double, every: Double) {
         switch hint {
-        case .turnFace, .holdFlat: (after: 1.5, every: 4)
-        case .glare, .backSide: (after: 2, every: 3)
+        case .faceThePhone, .raiseToEyeLevel, .lowerToEyeLevel, .holdUpright, .moreLight, .holdStill, .holdFlat:
+            (after: 1, every: 3)
+        case .glare, .backSide:
+            (after: 2, every: 3)
         }
     }
 
@@ -49,9 +58,13 @@ final class CaptureController {
     /// Analysed frames per second.
     private(set) var fps: Double = 0
     private(set) var isTakingPhoto = false
+    /// This step: frames with the target in place but not ready, and how often each condition blocked.
+    private(set) var blockedFrames = 0
+    private(set) var blockerCounts: [ReadyBlocker: Int] = [:]
 
     let camera = CameraManager()
-    private let faceAnalyzer = FaceAnalyzer()
+    private let motion = MotionMonitor()
+    private let faceAnalyzer: FaceAnalyzer
     private let documentAnalyzer = DocumentAnalyzer()
 
     @ObservationIgnored private var guidance: (any GuidanceOutput)?
@@ -69,17 +82,25 @@ final class CaptureController {
     @ObservationIgnored private var currentHint: CaptureHint?
     @ObservationIgnored private var hintSince: TimeInterval?
     @ObservationIgnored private var lastHintSpoken: TimeInterval = -.infinity
+    /// Fallback for guidance that can't say how long it has been silent.
+    @ObservationIgnored private var lastSaidAt: TimeInterval = 0
+
+    init() {
+        faceAnalyzer = FaceAnalyzer(motion: motion)
+    }
 
     /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the captured photo.
     func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode) -> Void) {
+        logBlockerStats()
         generation += 1
         let generation = generation
         self.mode = mode
         self.guidance = guidance
         self.onPhoto = onPhoto
-        (guidance as? CaptureModeAware)?.captureMode = mode
+        (guidance as? FlowGuidance)?.captureMode = mode
         resetTracking()
-        stepStartedAt = ProcessInfo.processInfo.systemUptime
+        stepStartedAt = Self.now()
+        lastSaidAt = stepStartedAt
 
         let analyzer: any FrameAnalyzer = mode == .selfie ? faceAnalyzer : documentAnalyzer
         camera.setFrameHandler { @Sendable [weak self] pixelBuffer in
@@ -89,8 +110,10 @@ final class CaptureController {
         camera.setStatusHandler { [weak self] status in self?.statusChanged(status) }
         switch mode {
         case .selfie:
+            motion.start()
             camera.start(position: .front)
         case .document:
+            motion.stop()
             // Largest accepted card = phone at its closest: that's where focus must still hold.
             camera.start(position: .back, closeUp: CloseUpSubject(widthMM: DocumentTuning.cardWidthMM,
                                                                   frameFill: DocumentTuning.maxWidth))
@@ -99,11 +122,13 @@ final class CaptureController {
     }
 
     func stop() {
+        logBlockerStats()
         generation += 1
         mode = nil
         guidance = nil
         onPhoto = nil
         resetTracking()
+        motion.stop()
         camera.setFrameHandler(nil)
         camera.stop()
         UIApplication.shared.isIdleTimerDisabled = false
@@ -122,8 +147,8 @@ final class CaptureController {
     // MARK: - Frames (main actor)
 
     private func handle(_ analysis: FrameAnalysis, generation: Int) {
-        guard generation == self.generation, !isTakingPhoto, let guidance else { return }
-        let now = ProcessInfo.processInfo.systemUptime
+        guard generation == self.generation, !isTakingPhoto, let guidance, let mode else { return }
+        let now = Self.now()
         if let lastFrameTime, now > lastFrameTime {
             let instant = 1 / (now - lastFrameTime)
             fps = fps == 0 ? instant : fps * 0.8 + instant * 0.2
@@ -133,7 +158,7 @@ final class CaptureController {
 
         guard let position = analysis.position else { return noTarget(now: now) }
         noTargetSince = nil
-        stoppedForNoTarget = false   // the next update() restarts B's engine by itself
+        stoppedForNoTarget = false   // the next update() restarts the engine by itself
 
         // Small tolerance so camera jitter doesn't drop frames at exactly 15 fps.
         if now - lastGuidanceUpdate >= 1 / CaptureTuning.maxGuidanceRate - 0.005 {
@@ -143,7 +168,11 @@ final class CaptureController {
 
         guard position.ready else {
             readySince = nil
+            countBlockers(analysis, position: position)
             speakHintIfStuck(analysis.hint, now: now)
+            // Status with the current reason: the hint, or the direction the voice would give.
+            let direction = SpeechCoach.instruction(dx: position.dx, dy: position.dy, distance: position.distance, ready: false)
+            breakSilenceIfNeeded(now: now, reason: analysis.hint?.text ?? direction.text(for: mode))
             return
         }
         currentHint = nil
@@ -155,7 +184,7 @@ final class CaptureController {
         }
     }
 
-    /// Something `Position` can't express blocks the photo (B would only say "hold still"):
+    /// Something `Position` can't express blocks the photo (the voice would only say "hold still"):
     /// once it has lasted a moment, speak it, at most every few seconds.
     private func speakHintIfStuck(_ hint: CaptureHint?, now: TimeInterval) {
         guard let hint else {
@@ -173,7 +202,7 @@ final class CaptureController {
               now - lastHintSpoken >= timing.every
         else { return }
         lastHintSpoken = now
-        guidance?.speak(hint.text)
+        say(hint.text, .hint)
     }
 
     /// No face / document in frame: no update(); stop the vibration after a moment,
@@ -190,17 +219,67 @@ final class CaptureController {
             stoppedForNoTarget = true
             guidance?.stop()
         }
-        if elapsed >= CaptureTuning.noTargetSpeakAfter,
-           now - stepStartedAt >= CaptureTuning.stepIntroGrace,
-           now - lastNoTargetHint >= CaptureTuning.noTargetSpeakInterval,
-           let mode {
-            lastNoTargetHint = now
-            guidance?.speak(CaptureTuning.noTargetHint(for: mode))
+        if let mode {
+            if elapsed >= CaptureTuning.noTargetSpeakAfter,
+               now - stepStartedAt >= CaptureTuning.stepIntroGrace,
+               now - lastNoTargetHint >= CaptureTuning.noTargetSpeakInterval {
+                lastNoTargetHint = now
+                say(CaptureTuning.noTargetHint(for: mode), .hint)
+            }
+            breakSilenceIfNeeded(now: now, reason: CaptureTuning.noTargetHint(for: mode))
         }
 
         guard now - lastNoTargetLog >= CaptureTuning.noTargetLogInterval else { return }
         lastNoTargetLog = now
         print("[Capture] noTarget (\(mode?.rawValue ?? "-")) for \(String(format: "%.1f", elapsed)) s")
+    }
+
+    /// Never leave the user alone: after `silenceLimit` seconds without a word, say what's going on.
+    private func breakSilenceIfNeeded(now: TimeInterval, reason: String) {
+        guard now - stepStartedAt >= CaptureTuning.stepIntroGrace,
+              secondsSinceLastSpeech(now: now) >= CaptureTuning.silenceLimit
+        else { return }
+        say(reason, .hint)
+    }
+
+    // MARK: - Speech
+
+    private func say(_ text: String, _ priority: SpeechPriority) {
+        lastSaidAt = Self.now()
+        if let guidance = guidance as? FlowGuidance {
+            guidance.speak(text, priority: priority)
+        } else {
+            guidance?.speak(text)
+        }
+    }
+
+    private func secondsSinceLastSpeech(now: TimeInterval) -> TimeInterval {
+        (guidance as? FlowGuidance)?.secondsSinceLastSpeech ?? now - lastSaidAt
+    }
+
+    // MARK: - Diagnostics
+
+    /// Only frames where the target is in place: what's keeping `ready` false.
+    private func countBlockers(_ analysis: FrameAnalysis, position: Position) {
+        let tolerance = analysis.tolerance
+        guard abs(position.dx) < tolerance, abs(position.dy) < tolerance, abs(position.distance) < tolerance,
+              !analysis.blockers.isEmpty
+        else { return }
+        blockedFrames += 1
+        for blocker in analysis.blockers { blockerCounts[blocker, default: 0] += 1 }
+    }
+
+    /// Most frequent blockers this step, e.g. "quality 62% · pitch 20%".
+    var blockerSummary: String {
+        guard blockedFrames > 0 else { return "" }
+        return blockerCounts.sorted { $0.value > $1.value }.prefix(3)
+            .map { "\($0.key.rawValue) \(100 * $0.value / blockedFrames)%" }
+            .joined(separator: " · ")
+    }
+
+    private func logBlockerStats() {
+        guard let mode, blockedFrames > 0 else { return }
+        print("[Capture] \(mode.rawValue): in place but blocked for \(blockedFrames) frames — \(blockerSummary)")
     }
 
     // MARK: - Photo
@@ -211,19 +290,35 @@ final class CaptureController {
         readySince = nil
         guidance?.lockOn()
         let generation = generation
-        camera.capturePhoto { [weak self] image in
+        let completion: @MainActor @Sendable (UIImage?) -> Void = { [weak self] image in
             self?.didTakePhoto(image, mode: mode, generation: generation)
+        }
+        if CaptureTuning.photoFromVideoFrame {
+            camera.captureFrame(completion)
+        } else {
+            camera.capturePhoto(completion)
+        }
+        // Never stay stuck waiting for a photo that won't come.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(CaptureTuning.photoTimeout))
+            self?.photoTimedOut(generation: generation)
         }
     }
 
     private func didTakePhoto(_ image: UIImage?, mode: CaptureMode, generation: Int) {
-        guard generation == self.generation else { return }
+        guard generation == self.generation, isTakingPhoto else { return }
         isTakingPhoto = false
         guard let image else {
             print("[Capture] photo failed, keep guiding")
             return
         }
         onPhoto?(image, mode)
+    }
+
+    private func photoTimedOut(generation: Int) {
+        guard generation == self.generation, isTakingPhoto else { return }
+        isTakingPhoto = false
+        print("[Capture] photo timed out, keep guiding")
     }
 
     // MARK: - Status
@@ -233,7 +328,7 @@ final class CaptureController {
         status = newStatus
         print("[Capture] camera \(newStatus)")
         if newStatus == .denied {
-            guidance?.speak(Spoken.cameraOff)
+            say(Spoken.cameraOff, .important)
         }
     }
 
@@ -259,5 +354,9 @@ final class CaptureController {
         lastFrameTime = nil
         lastAnalysis = nil
         fps = 0
+        blockedFrames = 0
+        blockerCounts = [:]
     }
+
+    private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 }

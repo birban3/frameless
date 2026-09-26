@@ -45,16 +45,25 @@ enum GuidanceTuning {
 
 // MARK: - Step corrente
 
-/// Guida che usa parole diverse per selfie e documento. Fuori da GuidanceOutput per non
-/// toccare Contracts.swift: CaptureController la imposta a ogni step se la guida la supporta.
-protocol CaptureModeAware: AnyObject {
+/// Quello che il flusso chiede alla guida oltre a GuidanceOutput (fuori da Contracts.swift):
+/// parole diverse per selfie e documento, priorità delle frasi, da quanto tempo è in silenzio.
+protocol FlowGuidance: AnyObject {
     var captureMode: CaptureMode { get set }
+    /// Secondi da quando la voce ha smesso di parlare (0 mentre parla).
+    var secondsSinceLastSpeech: TimeInterval { get }
+    func speak(_ text: String, priority: SpeechPriority)
 }
 
-extension GuidanceEngine: CaptureModeAware {
+extension GuidanceEngine: FlowGuidance {
     var captureMode: CaptureMode {
         get { coach.mode }
         set { coach.mode = newValue }
+    }
+
+    var secondsSinceLastSpeech: TimeInterval { coach.secondsSinceLastSpeech }
+
+    func speak(_ text: String, priority: SpeechPriority) {
+        coach.say(text, priority: priority)
     }
 }
 
@@ -173,11 +182,13 @@ final class GuidanceEngine: GuidanceOutput {
             (time: 0, intensity: 1, sharpness: 1),
             (time: GuidanceTuning.lockOnGap, intensity: 1, sharpness: 1),
         ])
-        coach.announce(.done)
+        // Solo vibrazione: l'esito ("Photo accepted.", poi il controllo) lo dice il flusso.
+        coach.stopGuidance()
     }
 
+    /// Esiti, verdetti, inizio passo: priorità massima, mai interrotti.
     func speak(_ text: String) {
-        coach.say(text, important: true)
+        coach.say(text, priority: .important)
     }
 
     func stop() {

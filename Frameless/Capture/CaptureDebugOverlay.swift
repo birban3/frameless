@@ -59,11 +59,18 @@ struct CaptureDebugPanel: View {
                         .foregroundStyle(position.ready ? .green : .white)
                     Text("move: \(Self.moveHint(position, tolerance: analysis.tolerance, hint: analysis.hint, mode: capture.mode ?? .selfie))")
                         .bold()
+                    if !position.ready, !analysis.blockers.isEmpty {
+                        Text("blocked by: \(analysis.blockers.map(\.rawValue).joined(separator: ", "))")
+                            .foregroundStyle(.orange)
+                    }
                 } else {
                     Text("no target   \(String(format: "%.1f", capture.fps)) fps")
                 }
             } else {
                 Text("waiting for frames… (\(String(describing: capture.status)))")
+            }
+            if !capture.blockerSummary.isEmpty {
+                Text("step: \(capture.blockerSummary) (\(capture.blockedFrames) frames)")
             }
             Button(ScreenText.captureNow) { capture.captureNow() }
                 .buttonStyle(.bordered)

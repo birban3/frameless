@@ -10,8 +10,8 @@ enum FlowState {
         switch self {
         case .intro: nil
         case .selfie: Spoken.selfieIntro
-        case .document: Spoken.documentIntro
-        case .done: Spoken.finished
+        case .document: [Spoken.photoAccepted, Spoken.selfieDone, Spoken.documentIntro].joined(separator: " ")
+        case .done: [Spoken.photoAccepted, Spoken.finished].joined(separator: " ")
         }
     }
 }
