@@ -32,6 +32,10 @@ enum SpeechTuning {
 final class SpeechCoach {
     /// Voce guida on/off (istruzioni automatiche e "done"). speak(_:) di A parla sempre.
     var isEnabled = true
+    /// Step corrente: cambia le parole delle istruzioni (selfie vs documento sul tavolo).
+    var mode: CaptureMode = .selfie {
+        didSet { if mode != oldValue { resetGuidance() } }
+    }
     /// Istruzione che la guida darebbe adesso (per la debug view).
     private(set) var currentInstruction = ""
     /// Ultima frase effettivamente pronunciata.
@@ -48,7 +52,7 @@ final class SpeechCoach {
     /// Chiamata da GuidanceEngine a ogni Position, con valori già filtrati e con zona morta (0 = allineato).
     func observe(dx: Double, dy: Double, distance: Double, ready: Bool, now: TimeInterval) {
         let phrase = Self.instruction(dx: dx, dy: dy, distance: distance, ready: ready)
-        let text = phrase.text
+        let text = phrase.text(for: mode)
         if currentInstruction != text { currentInstruction = text }
         if phrase != candidate {
             candidate = phrase
@@ -86,7 +90,7 @@ final class SpeechCoach {
     func announce(_ phrase: Phrase) {
         resetGuidance()
         guard isEnabled else { return }
-        if say(phrase.text, important: true) {
+        if say(phrase.text(for: mode), important: true) {
             lastSpokenPhrase = phrase
         }
     }

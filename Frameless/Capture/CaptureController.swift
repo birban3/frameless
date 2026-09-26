@@ -19,10 +19,13 @@ nonisolated enum CaptureTuning {
     static let stepIntroGrace: Double = 4
     /// Min seconds between "no target" log lines.
     static let noTargetLogInterval: Double = 1
-    /// Aligned but blocked by the analyzer's hint (head turned, phone tilted) for this long → speak it.
-    static let hintSpeakAfter: Double = 1.5
-    /// Min seconds between two such hints.
-    static let hintSpeakInterval: Double = 4
+    /// A `CaptureHint` is spoken once it has lasted `after` seconds, then at most every `every` seconds.
+    static func hintTiming(_ hint: CaptureHint) -> (after: Double, every: Double) {
+        switch hint {
+        case .turnFace, .holdFlat: (after: 1.5, every: 4)
+        case .glare, .backSide: (after: 2, every: 3)
+        }
+    }
 
     /// Short, non-visual hint spoken when the target is missing.
     static func noTargetHint(for mode: CaptureMode) -> String {
@@ -63,6 +66,7 @@ final class CaptureController {
     @ObservationIgnored private var stoppedForNoTarget = false
     @ObservationIgnored private var lastNoTargetHint: TimeInterval = -.infinity
     @ObservationIgnored private var stepStartedAt: TimeInterval = 0
+    @ObservationIgnored private var currentHint: CaptureHint?
     @ObservationIgnored private var hintSince: TimeInterval?
     @ObservationIgnored private var lastHintSpoken: TimeInterval = -.infinity
 
@@ -73,6 +77,7 @@ final class CaptureController {
         self.mode = mode
         self.guidance = guidance
         self.onPhoto = onPhoto
+        (guidance as? CaptureModeAware)?.captureMode = mode
         resetTracking()
         stepStartedAt = ProcessInfo.processInfo.systemUptime
 
@@ -86,8 +91,9 @@ final class CaptureController {
         case .selfie:
             camera.start(position: .front)
         case .document:
+            // Largest accepted card = phone at its closest: that's where focus must still hold.
             camera.start(position: .back, closeUp: CloseUpSubject(widthMM: DocumentTuning.cardWidthMM,
-                                                                  frameFill: DocumentTuning.targetWidth))
+                                                                  frameFill: DocumentTuning.maxWidth))
         }
         UIApplication.shared.isIdleTimerDisabled = true
     }
@@ -140,6 +146,7 @@ final class CaptureController {
             speakHintIfStuck(analysis.hint, now: now)
             return
         }
+        currentHint = nil
         hintSince = nil
         let since = readySince ?? now
         readySince = since
@@ -148,27 +155,32 @@ final class CaptureController {
         }
     }
 
-    /// Aligned, but something `Position` can't express blocks the photo: B would only say "hold still",
-    /// so after a moment speak the analyzer's hint, at most every few seconds.
-    private func speakHintIfStuck(_ hint: String?, now: TimeInterval) {
+    /// Something `Position` can't express blocks the photo (B would only say "hold still"):
+    /// once it has lasted a moment, speak it, at most every few seconds.
+    private func speakHintIfStuck(_ hint: CaptureHint?, now: TimeInterval) {
         guard let hint else {
+            currentHint = nil
             hintSince = nil
             return
         }
-        let since = hintSince ?? now
-        hintSince = since
-        guard now - since >= CaptureTuning.hintSpeakAfter,
+        if hint != currentHint {
+            currentHint = hint
+            hintSince = now
+        }
+        let timing = CaptureTuning.hintTiming(hint)
+        guard now - (hintSince ?? now) >= timing.after,
               now - stepStartedAt >= CaptureTuning.stepIntroGrace,
-              now - lastHintSpoken >= CaptureTuning.hintSpeakInterval
+              now - lastHintSpoken >= timing.every
         else { return }
         lastHintSpoken = now
-        guidance?.speak(hint)
+        guidance?.speak(hint.text)
     }
 
     /// No face / document in frame: no update(); stop the vibration after a moment,
     /// then give a short spoken hint, repeated at most every few seconds.
     private func noTarget(now: TimeInterval) {
         readySince = nil
+        currentHint = nil
         hintSince = nil
         let since = noTargetSince ?? now
         noTargetSince = since
@@ -242,6 +254,7 @@ final class CaptureController {
         readySince = nil
         noTargetSince = nil
         stoppedForNoTarget = false
+        currentHint = nil
         hintSince = nil
         lastFrameTime = nil
         lastAnalysis = nil

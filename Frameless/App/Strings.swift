@@ -19,10 +19,13 @@ nonisolated enum Spoken {
     static let noCard = "No card. Move the phone slowly."
     static let turnFace = "Turn your face to the phone."
     static let holdFlat = "Hold the phone flat."
+    static let glare = "Glare on the card. Tilt it slightly."
+    static let backSide = "This is the back. Turn the card over."
     static let cameraOff = "Camera access is off. Turn it on in Settings."
 }
 
 /// The phrases the guidance voice picks from on its own (see `SpeechCoach`).
+/// Same `Position` semantics for both steps; only the words change.
 enum Phrase: CaseIterable {
     case closer, farther
     case moveLeft, moveRight
@@ -30,16 +33,23 @@ enum Phrase: CaseIterable {
     case holdStill
     case done
 
-    var text: String {
-        switch self {
-        case .closer: "Closer."
-        case .farther: "Farther."
-        case .moveLeft: "Move left."
-        case .moveRight: "Move right."
-        case .moveUp: "Move up."
-        case .moveDown: "Move down."
-        case .holdStill: "Hold still."
-        case .done: "Done."
+    func text(for mode: CaptureMode) -> String {
+        switch (self, mode) {
+        // Selfie: phone held up in front of the face.
+        case (.closer, .selfie): "Closer."
+        case (.farther, .selfie): "Farther."
+        case (.moveUp, .selfie): "Move up."
+        case (.moveDown, .selfie): "Move down."
+        // ID card: phone flat above the table. "Forward/back" = towards the top/bottom edge of the phone.
+        case (.closer, .document): "Lower the phone."
+        case (.farther, .document): "Raise the phone."
+        case (.moveUp, .document): "Move the phone forward."
+        case (.moveDown, .document): "Move the phone back."
+        // Both
+        case (.moveLeft, _): "Move left."
+        case (.moveRight, _): "Move right."
+        case (.holdStill, _): "Hold still."
+        case (.done, _): "Done."
         }
     }
 }

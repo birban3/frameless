@@ -13,11 +13,24 @@ nonisolated struct FrameAnalysis: Sendable {
     var frameSize: CGSize
     /// |dx|, |dy|, |distance| below this count as aligned.
     var tolerance: Double
-    /// Short spoken hint when aligned but something `Position` can't express blocks `ready`
-    /// (head turned, phone tilted over the card).
-    var hint: String?
+    /// Something `Position` can't express that blocks `ready`, spoken if it lasts.
+    var hint: CaptureHint?
     /// Analyzer-specific values for the debug overlay.
     var details: String = ""
+}
+
+/// What blocks the photo besides position. Timings are in `CaptureTuning`.
+nonisolated enum CaptureHint: Equatable, Sendable {
+    case turnFace, holdFlat, glare, backSide
+
+    var text: String {
+        switch self {
+        case .turnFace: Spoken.turnFace
+        case .holdFlat: Spoken.holdFlat
+        case .glare: Spoken.glare
+        case .backSide: Spoken.backSide
+        }
+    }
 }
 
 /// Turns camera frames into a `Position`. Called on the camera's video queue.

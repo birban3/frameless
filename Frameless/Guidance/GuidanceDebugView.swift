@@ -68,7 +68,7 @@ final class GuidanceDebugModel {
     }
 
     func testVoice() {
-        engine.speak(Phrase.allCases.map { $0.text }.joined(separator: ", "))
+        engine.speak(Phrase.allCases.map { $0.text(for: engine.coach.mode) }.joined(separator: ", "))
     }
 
     /// Porta da solo i valori da errore grande a zero, tiene fermo 0.5 s e fa lockOn.

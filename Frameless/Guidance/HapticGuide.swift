@@ -43,6 +43,21 @@ enum GuidanceTuning {
     static let tickInterval = 0.02         // secondi, risoluzione del timer degli impulsi
 }
 
+// MARK: - Step corrente
+
+/// Guida che usa parole diverse per selfie e documento. Fuori da GuidanceOutput per non
+/// toccare Contracts.swift: CaptureController la imposta a ogni step se la guida la supporta.
+protocol CaptureModeAware: AnyObject {
+    var captureMode: CaptureMode { get set }
+}
+
+extension GuidanceEngine: CaptureModeAware {
+    var captureMode: CaptureMode {
+        get { coach.mode }
+        set { coach.mode = newValue }
+    }
+}
+
 // MARK: - Motore
 
 /// Uso da App (A), tutto sul MainActor (isolamento di default del progetto):

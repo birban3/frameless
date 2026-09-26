@@ -57,7 +57,7 @@ struct CaptureDebugPanel: View {
                     Text("\(analysis.details)   \(String(format: "%.1f", capture.fps)) fps")
                     Text("ready: \(position.ready ? "YES" : "no")")
                         .foregroundStyle(position.ready ? .green : .white)
-                    Text("move: \(Self.moveHint(position, tolerance: analysis.tolerance, hint: analysis.hint))")
+                    Text("move: \(Self.moveHint(position, tolerance: analysis.tolerance, hint: analysis.hint, mode: capture.mode ?? .selfie))")
                         .bold()
                 } else {
                     Text("no target   \(String(format: "%.1f", capture.fps)) fps")
@@ -77,13 +77,15 @@ struct CaptureDebugPanel: View {
         .accessibilityHidden(true)
     }
 
-    /// Same semantics as `Position`: instructions for moving the PHONE, largest first.
-    static func moveHint(_ position: Position, tolerance: Double, hint: String?) -> String {
-        var moves: [(amount: Double, word: String)] = []
-        if abs(position.dx) >= tolerance { moves.append((abs(position.dx), position.dx < 0 ? "right" : "left")) }
-        if abs(position.dy) >= tolerance { moves.append((abs(position.dy), position.dy < 0 ? "up" : "down")) }
-        if abs(position.distance) >= tolerance { moves.append((abs(position.distance), position.distance < 0 ? "closer" : "farther")) }
-        if moves.isEmpty { return position.ready ? "hold still" : (hint ?? "aligned, waiting (quality/steady)") }
-        return moves.sorted { $0.amount > $1.amount }.map(\.word).joined(separator: ", ")
+    /// Same semantics as `Position` and the same words as the voice, largest first.
+    static func moveHint(_ position: Position, tolerance: Double, hint: CaptureHint?, mode: CaptureMode) -> String {
+        var moves: [(amount: Double, phrase: Phrase)] = []
+        if abs(position.dx) >= tolerance { moves.append((abs(position.dx), position.dx < 0 ? .moveRight : .moveLeft)) }
+        if abs(position.dy) >= tolerance { moves.append((abs(position.dy), position.dy < 0 ? .moveUp : .moveDown)) }
+        if abs(position.distance) >= tolerance { moves.append((abs(position.distance), position.distance < 0 ? .closer : .farther)) }
+        if moves.isEmpty {
+            return position.ready ? Phrase.holdStill.text(for: mode) : (hint?.text ?? "aligned, waiting (quality/steady)")
+        }
+        return moves.sorted { $0.amount > $1.amount }.map { $0.phrase.text(for: mode) }.joined(separator: " ")
     }
 }
