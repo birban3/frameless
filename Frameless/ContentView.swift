@@ -8,9 +8,8 @@
 import SwiftUI
 
 struct ContentView: View {
-    /// Guidance used by the whole flow.
-    /// Swap `LoggingGuidance()` with B's `GuidanceEngine()` once `guidance` is merged.
-    @State private var guidance: any GuidanceOutput = LoggingGuidance()
+    /// Guidance used by the whole flow. `LoggingGuidance()` logs instead, for testing without haptics.
+    @State private var guidance: any GuidanceOutput = GuidanceEngine()
 
     var body: some View {
         IdentityCheckView(guidance: guidance)

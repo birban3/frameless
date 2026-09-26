@@ -9,8 +9,22 @@ nonisolated enum CaptureTuning {
     static let readyHoldSeconds: Double = 0.5
     /// Max rate of `guidance.update(_:)` calls.
     static let maxGuidanceRate: Double = 15
+    /// No target for this long → `guidance.stop()` (vibration off).
+    static let noTargetStopAfter: Double = 0.5
+    /// No target for this long → speak the "no target" hint.
+    static let noTargetSpeakAfter: Double = 2
+    /// Min seconds between two "no target" hints.
+    static let noTargetSpeakInterval: Double = 3
     /// Min seconds between "no target" log lines.
     static let noTargetLogInterval: Double = 1
+
+    /// Short, non-visual hint spoken when the target is missing.
+    static func noTargetHint(for mode: CaptureMode) -> String {
+        switch mode {
+        case .selfie: "No face. Move the phone slowly"
+        case .document: "No card. Move the phone slowly"
+        }
+    }
 }
 
 // MARK: - Controller
@@ -38,6 +52,9 @@ final class CaptureController {
     @ObservationIgnored private var lastGuidanceUpdate: TimeInterval = 0
     @ObservationIgnored private var lastFrameTime: TimeInterval?
     @ObservationIgnored private var lastNoTargetLog: TimeInterval = 0
+    @ObservationIgnored private var noTargetSince: TimeInterval?
+    @ObservationIgnored private var stoppedForNoTarget = false
+    @ObservationIgnored private var lastNoTargetHint: TimeInterval = -.infinity
 
     /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the captured photo.
     func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode) -> Void) {
@@ -95,6 +112,8 @@ final class CaptureController {
         lastAnalysis = analysis
 
         guard let position = analysis.position else { return noTarget(now: now) }
+        noTargetSince = nil
+        stoppedForNoTarget = false   // the next update() restarts B's engine by itself
 
         // Small tolerance so camera jitter doesn't drop frames at exactly 15 fps.
         if now - lastGuidanceUpdate >= 1 / CaptureTuning.maxGuidanceRate - 0.005 {
@@ -113,12 +132,28 @@ final class CaptureController {
         }
     }
 
-    /// No face / document in frame: don't update guidance, just log.
+    /// No face / document in frame: no update(); stop the vibration after a moment,
+    /// then give a short spoken hint, repeated at most every few seconds.
     private func noTarget(now: TimeInterval) {
         readySince = nil
+        let since = noTargetSince ?? now
+        noTargetSince = since
+        let elapsed = now - since
+
+        if elapsed >= CaptureTuning.noTargetStopAfter, !stoppedForNoTarget {
+            stoppedForNoTarget = true
+            guidance?.stop()
+        }
+        if elapsed >= CaptureTuning.noTargetSpeakAfter,
+           now - lastNoTargetHint >= CaptureTuning.noTargetSpeakInterval,
+           let mode {
+            lastNoTargetHint = now
+            guidance?.speak(CaptureTuning.noTargetHint(for: mode))
+        }
+
         guard now - lastNoTargetLog >= CaptureTuning.noTargetLogInterval else { return }
         lastNoTargetLog = now
-        print("[Capture] noTarget (\(mode?.rawValue ?? "-"))")
+        print("[Capture] noTarget (\(mode?.rawValue ?? "-")) for \(String(format: "%.1f", elapsed)) s")
     }
 
     // MARK: - Photo
@@ -170,6 +205,8 @@ final class CaptureController {
     private func resetTracking() {
         isTakingPhoto = false
         readySince = nil
+        noTargetSince = nil
+        stoppedForNoTarget = false
         lastFrameTime = nil
         lastAnalysis = nil
         fps = 0

@@ -11,7 +11,10 @@ struct DebugMenu: View {
                 Section("Capture") {
                     Toggle("Capture overlay", isOn: $showCaptureOverlay)
                 }
-                // Add NavigationLinks here: "Guidance debug" (B), "Baseline" (C).
+                Section("Guidance") {
+                    NavigationLink("Guidance debug") { GuidanceDebugView() }
+                }
+                // Add NavigationLink here: "Baseline" (C).
             }
             .navigationTitle("Debug")
             .toolbar {
