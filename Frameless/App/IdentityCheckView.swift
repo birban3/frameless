@@ -5,6 +5,7 @@ struct IdentityCheckView: View {
     let guidance: any GuidanceOutput
 
     @State private var flow = FlowController()
+    @State private var capture = CaptureController()
     @State private var showDebugMenu = false
 
     var body: some View {
@@ -24,8 +25,14 @@ struct IdentityCheckView: View {
 
     private func enter(_ state: FlowState) {
         switch state {
-        case .intro, .done: guidance.stop()
-        case .selfie, .document: break
+        case .intro, .done:
+            capture.stop()
+            guidance.stop()
+        case .selfie, .document:
+            let mode: CaptureMode = state == .selfie ? .selfie : .document
+            capture.start(mode: mode, guidance: guidance) { image, mode in
+                flow.didCapture(image, mode: mode)
+            }
         }
         if let phrase = state.announcement {
             guidance.speak(phrase)
@@ -56,21 +63,8 @@ struct IdentityCheckView: View {
         .padding()
     }
 
-    // Placeholder until the camera lands (Milestone 2).
     private func captureScreen(_ mode: CaptureMode) -> some View {
-        VStack(spacing: 24) {
-            Text(mode == .selfie ? "Selfie" : "ID card")
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-            Text("Camera goes here.")
-                .foregroundStyle(.secondary)
-            Button("Capture now (debug)") {
-                flow.didCapture(Self.placeholderImage(for: mode), mode: mode)
-            }
-            .buttonStyle(.bordered)
-            Button("Cancel", action: flow.restart)
-        }
-        .padding()
+        CaptureScreen(mode: mode, capture: capture, onCancel: flow.restart)
     }
 
     private var doneScreen: some View {
@@ -124,17 +118,6 @@ struct IdentityCheckView: View {
         .accessibilityLabel(image == nil ? "\(label) photo missing" : "\(label) photo")
     }
 
-    static func placeholderImage(for mode: CaptureMode) -> UIImage {
-        let size = CGSize(width: 600, height: mode == .selfie ? 800 : 380)
-        return UIGraphicsImageRenderer(size: size).image { context in
-            UIColor.systemGray.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            (mode.rawValue.uppercased() as NSString).draw(
-                at: CGPoint(x: 24, y: 24),
-                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 48), .foregroundColor: UIColor.white]
-            )
-        }
-    }
 }
 
 #Preview {

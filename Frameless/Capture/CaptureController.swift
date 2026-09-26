@@ -1,0 +1,177 @@
+import AVFoundation
+import Observation
+import UIKit
+
+// MARK: - Tuning
+
+nonisolated enum CaptureTuning {
+    /// How long `ready` must stay true before the photo is taken automatically.
+    static let readyHoldSeconds: Double = 0.5
+    /// Max rate of `guidance.update(_:)` calls.
+    static let maxGuidanceRate: Double = 15
+    /// Min seconds between "no target" log lines.
+    static let noTargetLogInterval: Double = 1
+}
+
+// MARK: - Controller
+
+/// Connects camera → analyzer → guidance for one capture step, and takes the
+/// photo automatically once the target has been aligned long enough.
+@Observable
+final class CaptureController {
+    private(set) var mode: CaptureMode?
+    private(set) var status: CameraStatus = .idle
+    /// Latest analysis, for the debug overlay.
+    private(set) var lastAnalysis: FrameAnalysis?
+    /// Analysed frames per second.
+    private(set) var fps: Double = 0
+    private(set) var isTakingPhoto = false
+
+    let camera = CameraManager()
+    private let faceAnalyzer = FaceAnalyzer()
+
+    @ObservationIgnored private var guidance: (any GuidanceOutput)?
+    @ObservationIgnored private var onPhoto: ((UIImage, CaptureMode) -> Void)?
+    /// Bumped on every start/stop so late frames and photos from a previous step are dropped.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var readySince: TimeInterval?
+    @ObservationIgnored private var lastGuidanceUpdate: TimeInterval = 0
+    @ObservationIgnored private var lastFrameTime: TimeInterval?
+    @ObservationIgnored private var lastNoTargetLog: TimeInterval = 0
+
+    /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the captured photo.
+    func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode) -> Void) {
+        generation += 1
+        let generation = generation
+        self.mode = mode
+        self.guidance = guidance
+        self.onPhoto = onPhoto
+        resetTracking()
+
+        // Document analysis comes in Milestone 3; until then the step only has the preview.
+        let analyzer: (any FrameAnalyzer)? = mode == .selfie ? faceAnalyzer : nil
+        camera.setFrameHandler(analyzer.map { analyzer in
+            { @Sendable [weak self] pixelBuffer in
+                let analysis = analyzer.analyze(pixelBuffer)
+                DispatchQueue.main.async { self?.handle(analysis, generation: generation) }
+            }
+        })
+        camera.setStatusHandler { [weak self] status in self?.statusChanged(status) }
+        camera.start(position: mode == .selfie ? .front : .back)
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    func stop() {
+        generation += 1
+        mode = nil
+        guidance = nil
+        onPhoto = nil
+        resetTracking()
+        camera.setFrameHandler(nil)
+        camera.stop()
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    /// Debug: take the photo now. Without a camera (Simulator) it uses a placeholder.
+    func captureNow() {
+        guard let mode, !isTakingPhoto else { return }
+        if status == .running {
+            takePhoto()
+        } else {
+            onPhoto?(Self.placeholderImage(for: mode), mode)
+        }
+    }
+
+    // MARK: - Frames (main actor)
+
+    private func handle(_ analysis: FrameAnalysis, generation: Int) {
+        guard generation == self.generation, !isTakingPhoto, let guidance else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastFrameTime, now > lastFrameTime {
+            let instant = 1 / (now - lastFrameTime)
+            fps = fps == 0 ? instant : fps * 0.8 + instant * 0.2
+        }
+        lastFrameTime = now
+        lastAnalysis = analysis
+
+        guard let position = analysis.position else { return noTarget(now: now) }
+
+        // Small tolerance so camera jitter doesn't drop frames at exactly 15 fps.
+        if now - lastGuidanceUpdate >= 1 / CaptureTuning.maxGuidanceRate - 0.005 {
+            guidance.update(position)
+            lastGuidanceUpdate = now
+        }
+
+        guard position.ready else {
+            readySince = nil
+            return
+        }
+        let since = readySince ?? now
+        readySince = since
+        if now - since >= CaptureTuning.readyHoldSeconds {
+            takePhoto()
+        }
+    }
+
+    /// No face / document in frame: don't update guidance, just log.
+    private func noTarget(now: TimeInterval) {
+        readySince = nil
+        guard now - lastNoTargetLog >= CaptureTuning.noTargetLogInterval else { return }
+        lastNoTargetLog = now
+        print("[Capture] noTarget (\(mode?.rawValue ?? "-"))")
+    }
+
+    // MARK: - Photo
+
+    private func takePhoto() {
+        guard let mode, !isTakingPhoto else { return }
+        isTakingPhoto = true
+        readySince = nil
+        guidance?.lockOn()
+        let generation = generation
+        camera.capturePhoto { [weak self] image in
+            self?.didTakePhoto(image, mode: mode, generation: generation)
+        }
+    }
+
+    private func didTakePhoto(_ image: UIImage?, mode: CaptureMode, generation: Int) {
+        guard generation == self.generation else { return }
+        isTakingPhoto = false
+        guard let image else {
+            print("[Capture] photo failed, keep guiding")
+            return
+        }
+        onPhoto?(image, mode)
+    }
+
+    // MARK: - Status
+
+    private func statusChanged(_ newStatus: CameraStatus) {
+        guard newStatus != status else { return }
+        status = newStatus
+        print("[Capture] camera \(newStatus)")
+        if newStatus == .denied {
+            guidance?.speak("Camera access is off. Turn it on in Settings.")
+        }
+    }
+
+    private static func placeholderImage(for mode: CaptureMode) -> UIImage {
+        let size = CGSize(width: 600, height: mode == .selfie ? 800 : 380)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.systemGray.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            (mode.rawValue.uppercased() as NSString).draw(
+                at: CGPoint(x: 24, y: 24),
+                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 48), .foregroundColor: UIColor.white]
+            )
+        }
+    }
+
+    private func resetTracking() {
+        isTakingPhoto = false
+        readySince = nil
+        lastFrameTime = nil
+        lastAnalysis = nil
+        fps = 0
+    }
+}
