@@ -27,6 +27,15 @@ struct CaptureScreen: View {
             VStack(spacing: 12) {
                 topBar
                 Spacer()
+                if capture.isWaitingForTurnOver {
+                    // The voice says it; this is for whoever is watching.
+                    Label(ScreenText.turnCardOver, systemImage: "arrow.triangle.2.circlepath")
+                        .font(.title.bold())
+                        .foregroundStyle(.white)
+                        .padding()
+                        .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
+                        .accessibilityHidden(true)
+                }
                 statusMessage
                 if showOverlay {
                     CaptureDebugPanel(capture: capture)

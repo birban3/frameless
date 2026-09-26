@@ -31,6 +31,20 @@ nonisolated enum CaptureTuning {
     /// Never leave the user alone: after this many seconds of silence (and not ready), say why.
     static let silenceLimit: Double = 5
 
+    // Taking turns with the voice
+    /// After something important is said (step intro, "Photo taken…", verdict, help), guidance waits until the
+    /// voice has been quiet this long: no vibration, no directions, no photo while it talks.
+    static let quietBeforeGuiding: Double = 0.5
+    static let quietCheckInterval: Double = 0.2
+
+    // ID card, second side: turning the card over (silent: no guidance until it's done)
+    /// Card out of view this long (lifted, hand over it) → it's being turned.
+    static let turnOverCardGoneAfter: Double = 0.5
+    /// Card in view but its side can't be told for this long (voice quiet) → go on anyway.
+    static let turnOverUnknownSideAfter: Double = 3
+    /// Still the same side: remind after this long of silence.
+    static let turnOverReminderAfter: Double = 6
+
     // Photo check with Claude
     /// Photos per step before moving on anyway (the last one is kept and flagged).
     static let maxAttempts = 3
@@ -106,6 +120,10 @@ final class CaptureController {
     /// Changing camera: the screen shows the last frame, blurred, instead of a frozen or black preview.
     private(set) var isSwitchingCamera = false
     private(set) var switchSnapshot: UIImage?
+    /// The voice is saying something important: guidance waits (see `holdForVoice`).
+    private(set) var isHoldingForVoice = false
+    /// ID card, second side: waiting, silently, for the card to be turned over.
+    private(set) var isWaitingForTurnOver = false
 
     let camera = CameraManager()
     private let motion = MotionMonitor()
@@ -150,6 +168,9 @@ final class CaptureController {
     @ObservationIgnored private var switchStartedAt: TimeInterval = 0
     @ObservationIgnored private var lastSwitchTick: TimeInterval = -.infinity
     @ObservationIgnored private var saidSwitching = false
+    @ObservationIgnored private let holdTicker = MainTicker()
+    @ObservationIgnored private var turnOverNoCardSince: TimeInterval?
+    @ObservationIgnored private var turnOverUnknownSince: TimeInterval?
     @ObservationIgnored private var warmedUp = false
 
     init() {
@@ -158,7 +179,8 @@ final class CaptureController {
 
     /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the photo once it's accepted
     /// (or kept after the last retake). `avoidSide`: ID card side already taken, so this one must be the other.
-    func start(mode: CaptureMode, avoidSide: CardSide? = nil, guidance: any GuidanceOutput,
+    /// `turnOver`: first wait, silently, for the card to be turned over. Guidance starts once the step intro is said.
+    func start(mode: CaptureMode, avoidSide: CardSide? = nil, turnOver: Bool = false, guidance: any GuidanceOutput,
                onPhoto: @escaping (CapturedPhoto) -> Void) {
         logBlockerStats()
         stopWaitingFeedback()
@@ -194,12 +216,16 @@ final class CaptureController {
                                                                   frameFill: DocumentTuning.maxWidth))
         }
         UIApplication.shared.isIdleTimerDisabled = true
+        isWaitingForTurnOver = turnOver && mode == .document
+        holdForVoice()   // the step intro comes right after this call
     }
 
     func stop() {
         logBlockerStats()
         stopWaitingFeedback()
         endSwitch()
+        endHold()
+        isWaitingForTurnOver = false
         generation += 1
         mode = nil
         guidance = nil
@@ -250,6 +276,11 @@ final class CaptureController {
         }
         lastFrameTime = now
         lastAnalysis = analysis
+
+        if isWaitingForTurnOver { trackTurnOver(analysis, now: now) }
+        // Something important is being said: nothing else meanwhile.
+        if isHoldingForVoice { return }
+        if isWaitingForTurnOver { return remindTurnOverIfNeeded(now: now) }
 
         guard var position = analysis.position else { return noTarget(now: now) }
         noTargetSince = nil
@@ -360,10 +391,86 @@ final class CaptureController {
         say(reason, .hint, "silence.\(category)")
     }
 
+    // MARK: - Taking turns with the voice
+
+    /// Something important is being said: no vibration, directions or photo until the voice has finished.
+    /// Frames are still analysed (the card being turned over is noticed meanwhile).
+    private func holdForVoice() {
+        if !isHoldingForVoice {
+            isHoldingForVoice = true
+            readySince = nil
+            guidance?.stop()
+        }
+        holdTicker.start(every: CaptureTuning.quietCheckInterval) { [weak self] in self?.releaseWhenQuiet() }
+    }
+
+    private func releaseWhenQuiet() {
+        let now = Self.now()
+        guard !isChecking, !isTakingPhoto, secondsSinceLastSpeech(now: now) >= CaptureTuning.quietBeforeGuiding else { return }
+        endHold()
+        restartStepTimers(now)
+    }
+
+    private func endHold() {
+        holdTicker.stop()
+        isHoldingForVoice = false
+    }
+
+    /// Grace, silence and "stuck" timers count from when guidance (re)starts, not from when the voice started talking.
+    private func restartStepTimers(_ now: TimeInterval) {
+        stepStartedAt = now
+        lastSaidAt = now
+        lastHelpAt = now
+        readySince = nil
+        noTargetSince = nil
+        stoppedForNoTarget = false
+        currentHint = nil
+        hintSince = nil
+        lastSpeechAttempt = -.infinity
+    }
+
+    // MARK: - Turning the card over
+
+    /// ID card, second side, after "Now turn the card over.": no guidance until the card has been turned.
+    /// Turned = the other side is seen, or the card leaves the view for a moment (lifted to turn it).
+    /// Can't tell the side for a few seconds → go on (the check will say if it's the same side).
+    private func trackTurnOver(_ analysis: FrameAnalysis, now: TimeInterval) {
+        guard analysis.position != nil else {
+            let since = turnOverNoCardSince ?? now
+            turnOverNoCardSince = since
+            if now - since >= CaptureTuning.turnOverCardGoneAfter { cardTurnedOver("card moved", now: now) }
+            return
+        }
+        turnOverNoCardSince = nil
+        if let side = analysis.cardSide, let avoidSide {
+            turnOverUnknownSince = nil
+            if side != avoidSide { cardTurnedOver("other side seen", now: now) }
+        } else if !isHoldingForVoice {
+            let since = turnOverUnknownSince ?? now
+            turnOverUnknownSince = since
+            if now - since >= CaptureTuning.turnOverUnknownSideAfter { cardTurnedOver("side unknown", now: now) }
+        }
+    }
+
+    private func cardTurnedOver(_ how: String, now: TimeInterval) {
+        isWaitingForTurnOver = false
+        turnOverNoCardSince = nil
+        turnOverUnknownSince = nil
+        print("[Capture] card turned over (\(how)): guidance starts")
+        restartStepTimers(now)
+    }
+
+    /// Still the same side, in silence: say it again.
+    private func remindTurnOverIfNeeded(now: TimeInterval) {
+        guard secondsSinceLastSpeech(now: now) >= CaptureTuning.turnOverReminderAfter else { return }
+        say(Spoken.turnCardOverReminder, .important, "turnOver.reminder")
+    }
+
     // MARK: - Speech
 
     /// `category` goes to the `[Voice]` log instead of the text (never personal data).
     /// false = skipped because the voice is busy with something more important.
+    /// Something important (intro, verdict, help) holds guidance until it has been said.
     @discardableResult
     private func say(_ text: String, _ priority: SpeechPriority, _ category: String) -> Bool {
         let said: Bool
@@ -374,6 +481,7 @@ final class CaptureController {
             said = true
         }
         if said { lastSaidAt = Self.now() }
+        if said, priority == .important { holdForVoice() }
         return said
     }
 
@@ -651,6 +759,8 @@ final class CaptureController {
         hintSince = nil
         sideAtCapture = nil
         quadAtCapture = nil
+        turnOverNoCardSince = nil
+        turnOverUnknownSince = nil
         lastFrameTime = nil
         lastAnalysis = nil
         fps = 0

@@ -69,6 +69,12 @@ struct CaptureDebugPanel: View {
             } else {
                 Text("waiting for frames… (\(String(describing: capture.status)))")
             }
+            if capture.isWaitingForTurnOver {
+                Text("waiting: card to be turned over").foregroundStyle(.yellow)
+            }
+            if capture.isHoldingForVoice && !capture.isChecking {
+                Text("waiting: voice (no guidance while it talks)").foregroundStyle(.yellow)
+            }
             if capture.isChecking {
                 Text("checking the photo… (try \(capture.attempts))").foregroundStyle(.yellow)
             } else if !capture.lastVerdict.isEmpty {

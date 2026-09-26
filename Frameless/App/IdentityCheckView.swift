@@ -42,7 +42,7 @@ struct IdentityCheckView: View {
 
     private func enter(_ state: FlowState) {
         if let mode = state.captureMode {
-            capture.start(mode: mode, avoidSide: flow.sideToAvoid, guidance: guidance) { photo in
+            capture.start(mode: mode, avoidSide: flow.sideToAvoid, turnOver: state == .cardSecondSide, guidance: guidance) { photo in
                 flow.didCapture(photo)
             }
         } else {
