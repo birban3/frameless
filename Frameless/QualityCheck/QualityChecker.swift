@@ -1,14 +1,6 @@
 import Foundation
 import UIKit
 
-/// Why a photo is being checked.
-nonisolated enum CheckContext: Sendable {
-    /// A photo that was just taken: accept it or retake it.
-    case captured
-    /// A live frame after a long wait without `ready`: what's in the way, and what to do.
-    case stuck
-}
-
 /// A verdict and where it came from.
 nonisolated struct CheckResult: Sendable {
     var verdict: QualityVerdict
@@ -19,9 +11,11 @@ nonisolated struct CheckResult: Sendable {
 // MARK: - Tuning
 
 nonisolated enum QualityTuning {
-    /// Claude model with vision. Low effort keeps the answer well inside the timeout.
+    /// Claude model with vision: change it here. Per-model request options are in `QualityPrompt.requestBody`.
+    /// Comparison on the same 7 test images: claude-opus-5 (low effort) 2.6–3.8 s, all verdicts right;
+    /// claude-sonnet-5 2.6–3.1 s, mixed-up directions; claude-haiku-4-5 1.4–3.0 s, wrong directions and
+    /// false "possible_recapture". Opus stays: the faster ones weren't equivalent.
     static let model = "claude-opus-5"
-    static let effort = "low"
     /// Seconds before giving up on Claude and using the local rules.
     static let timeout: TimeInterval = 8
     /// Room for adaptive thinking plus the short JSON answer.
@@ -32,14 +26,6 @@ nonisolated enum QualityTuning {
 
     static let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     static let apiVersion = "2023-06-01"
-    /// A request declined by Claude's safety classifiers is re-run server-side on the recommended fallback model.
-    static let fallbackBeta = "server-side-fallback-2026-07-01"
-    /// `problem` codes Claude can return.
-    static let problems = [
-        "no_face", "multiple_faces", "face_cut_off", "face_too_small", "face_covered", "face_turned", "eyes_closed",
-        "no_card", "corners_cut_off", "card_covered", "glare", "text_unreadable",
-        "too_dark", "too_bright", "blurry", "possible_recapture", "other",
-    ]
 }
 
 // MARK: - Checker
@@ -99,32 +85,29 @@ nonisolated final class QualityChecker: Sendable {
         ]
         var verdict = try await send(content: content, key: key)
         // Keep the verdict consistent: a rejection always names a problem, an acceptance never does,
-        // and there is always something to say.
-        verdict.problem = verdict.ok ? nil : (verdict.problem ?? "other")
-        let action = Self.limitWords(verdict.action.trimmingCharacters(in: .whitespacesAndNewlines), to: 20)
-        verdict.action = action.isEmpty ? Spoken.verdictFallback(problem: verdict.problem, mode: mode) : action
+        // and there is always something to say. "none" in the schema means nil.
+        if verdict.details.side == "none" { verdict.details.side = nil }
+        let problem = verdict.problem == "none" ? nil : verdict.problem
+        verdict.problem = verdict.ok ? nil : (problem ?? "other")
+        let action = Self.limitWords(Self.cleanAction(verdict.action), to: 20)
+        verdict.action = action.split(whereSeparator: \.isWhitespace).count < 3
+            ? Spoken.verdictFallback(problem: verdict.problem, mode: mode)
+            : action
         return verdict
     }
 
     private func send(content: [[String: Any]], key: String) async throws -> QualityVerdict {
-        let body: [String: Any] = [
-            "model": QualityTuning.model,
-            "max_tokens": QualityTuning.maxTokens,
-            "fallbacks": "default",
-            "output_config": [
-                "effort": QualityTuning.effort,
-                "format": ["type": "json_schema", "schema": QualityPrompt.schema],
-            ],
-            "system": QualityPrompt.system,
-            "messages": [["role": "user", "content": content]],
-        ]
+        let model = QualityTuning.model
         var request = URLRequest(url: QualityTuning.endpoint, timeoutInterval: QualityTuning.timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue(key, forHTTPHeaderField: "x-api-key")
         request.setValue(QualityTuning.apiVersion, forHTTPHeaderField: "anthropic-version")
-        request.setValue(QualityTuning.fallbackBeta, forHTTPHeaderField: "anthropic-beta")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        if let beta = QualityPrompt.betaHeader(model: model) {
+            request.setValue(beta, forHTTPHeaderField: "anthropic-beta")
+        }
+        request.httpBody = try JSONSerialization.data(
+            withJSONObject: QualityPrompt.requestBody(model: model, maxTokens: QualityTuning.maxTokens, content: content))
 
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -185,6 +168,22 @@ nonisolated final class QualityChecker: Sendable {
             image.draw(in: CGRect(origin: .zero, size: size))
         }
         return resized.jpegData(compressionQuality: QualityTuning.jpegQuality)
+    }
+
+    /// In testing, `action` sometimes came back empty or with JSON leftovers after the sentence
+    /// ("…try again.','problem':'no", "…fits.eee", "…edge.'.trim()"): keep the clean sentences only.
+    static func cleanAction(_ text: String) -> String {
+        var clean = text
+        for marker in ["','", "\",", "{", "}", "':", "\":", "'.", "\".", "\n"] {
+            if let range = clean.range(of: marker) { clean = String(clean[..<range.lowerBound]) }
+        }
+        clean = clean.trimmingCharacters(in: CharacterSet(charactersIn: "'\",;:").union(.whitespacesAndNewlines))
+        // A short fragment glued after the last full stop is junk, not a sentence.
+        if let last = clean.lastIndex(where: { ".!?".contains($0) }), clean.index(after: last) < clean.endIndex {
+            let tail = clean[clean.index(after: last)...].split(whereSeparator: \.isWhitespace)
+            if tail.count < 3 { clean = String(clean[...last]) }
+        }
+        return clean
     }
 
     private static func limitWords(_ text: String, to count: Int) -> String {

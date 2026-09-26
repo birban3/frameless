@@ -1,7 +1,48 @@
 import Foundation
 
-/// What Claude is told, and the JSON schema its answer must follow (= `QualityVerdict`).
+/// Why a photo is being checked.
+nonisolated enum CheckContext: Sendable {
+    /// A photo that was just taken: accept it or retake it.
+    case captured
+    /// A live frame after a long wait without `ready`: what's in the way, and what to do.
+    case stuck
+}
+
+/// What Claude is told, the JSON schema its answer must follow (= `QualityVerdict`), and the request body.
+/// Foundation only, so the model comparison tool can use exactly the same request.
 nonisolated enum QualityPrompt {
+    /// `problem` codes Claude can return.
+    static let problems = [
+        "no_face", "multiple_faces", "face_cut_off", "face_too_small", "face_covered", "face_turned", "eyes_closed",
+        "no_card", "card_too_small", "corners_cut_off", "card_covered", "glare", "text_unreadable",
+        "too_dark", "too_bright", "blurry", "possible_recapture", "other",
+    ]
+
+    /// Messages API body for one check. Options differ per model family:
+    /// `effort` is rejected by Haiku 4.5; server-side refusal fallback applies to Opus 5 / Fable.
+    static func requestBody(model: String, maxTokens: Int, content: [[String: Any]]) -> [String: Any] {
+        var outputConfig: [String: Any] = ["format": ["type": "json_schema", "schema": schema]]
+        if !model.hasPrefix("claude-haiku") { outputConfig["effort"] = "low" }
+        var body: [String: Any] = [
+            "model": model,
+            "max_tokens": maxTokens,
+            "output_config": outputConfig,
+            "system": system,
+            "messages": [["role": "user", "content": content]],
+        ]
+        if usesFallbacks(model: model) { body["fallbacks"] = "default" }
+        return body
+    }
+
+    /// A request declined by Claude's safety classifiers is re-run server-side on the recommended fallback model.
+    static func betaHeader(model: String) -> String? {
+        usesFallbacks(model: model) ? "server-side-fallback-2026-07-01" : nil
+    }
+
+    private static func usesFallbacks(model: String) -> Bool {
+        model.hasPrefix("claude-opus-5") || model.hasPrefix("claude-fable")
+    }
+
     static let system = """
     You check photos for Frameless, an iOS app that helps blind and low-vision people take a selfie and photos of \
     their Italian identity card (CIE, an ID-1 polycarbonate card) for an identity check. The person cannot see the \
@@ -10,7 +51,7 @@ nonisolated enum QualityPrompt {
     Answer with the JSON object only.
 
     `ok` is true only if every criterion for this photo type passes. If several things are wrong, report the one that \
-    matters most in `problem` and give the fix for it in `action`. `problem` is null when ok is true.
+    matters most in `problem` and give the fix for it in `action`. `problem` is "none" when ok is true.
 
     `action` is never empty: English, at most 20 words, one or two short sentences. Say what is wrong and exactly how to fix it \
     physically: how to move the phone, the card, a hand or the head, or what to change in the room. Never use visual \
@@ -28,7 +69,7 @@ nonisolated enum QualityPrompt {
     Selfie criteria: exactly one face; the whole face from forehead to chin inside the photo; large enough to \
     recognise; roughly frontal; eyes open; enough even light, no strong backlight; sharp, not blurred; nothing \
     covering the face (hands, fingers, hair over the eyes, mask, sunglasses, objects). Fill details.faceRatio (face \
-    width divided by image width) and details.eyesOpen; set cornersVisible, glareOnText and side to null.
+    width divided by image width) and details.eyesOpen; set cornersVisible and glareOnText to null and side to "none".
 
     ID card criteria: all four corners inside the photo; nothing covering the card (fingers, a hand, objects); no \
     glare or reflection over the portrait, the numbers or the text; text sharp and readable; card flat and seen from \
@@ -66,7 +107,8 @@ nonisolated enum QualityPrompt {
         "required": ["ok", "problem", "action", "details"],
         "properties": [
             "ok": ["type": "boolean"],
-            "problem": nullable(["type": "string", "enum": QualityTuning.problems]),
+            // Plain enums with "none" instead of nullable ones: nullable enums garbled the output in testing.
+            "problem": ["type": "string", "enum": problems + ["none"]],
             "action": ["type": "string"],
             "details": [
                 "type": "object",
@@ -78,7 +120,7 @@ nonisolated enum QualityPrompt {
                     "blur": nullable(["type": "boolean"]),
                     "faceRatio": nullable(["type": "number"]),
                     "eyesOpen": nullable(["type": "boolean"]),
-                    "side": nullable(["type": "string", "enum": ["front", "back"]]),
+                    "side": ["type": "string", "enum": ["front", "back", "none"]],
                 ] as [String: Any],
             ] as [String: Any],
         ] as [String: Any],
