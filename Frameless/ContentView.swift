@@ -8,14 +8,12 @@
 import SwiftUI
 
 struct ContentView: View {
+    /// Guidance used by the whole flow.
+    /// Swap `LoggingGuidance()` with B's `GuidanceEngine()` once `guidance` is merged.
+    @State private var guidance: any GuidanceOutput = LoggingGuidance()
+
     var body: some View {
-        VStack {
-            Image(systemName: "globe")
-                .imageScale(.large)
-                .foregroundStyle(.tint)
-            Text("Hello, world!")
-        }
-        .padding()
+        IdentityCheckView(guidance: guidance)
     }
 }
 
