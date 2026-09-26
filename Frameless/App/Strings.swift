@@ -12,7 +12,7 @@ nonisolated enum Spoken {
     // Steps ("Step N of 3": 1 selfie, 2 ID card, 3 confirm the data)
     static let selfieIntro = "Step 1 of 3: your selfie. Hold the phone at eye level, in front of your face."
     static let selfieDone = "Great, your selfie is done."
-    static let documentIntro = "Step 2 of 3: your ID card. Place the card on a table and hold the phone above it."
+    static let documentIntro = "Step 2 of 3: your ID card. Take your ID card and place it on a table. Then hold the phone flat above it."
     static let turnCardOver = "Good. Now turn the card over."
     static let confirmIntro = "Step 3 of 3: your details. Reading the card, one moment."
 
