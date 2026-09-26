@@ -6,19 +6,24 @@ import Vision
 
 /// Selfie tuning. Coordinates are normalized to the frame as the user sees it
 /// (front camera, mirrored), origin top-left.
+///
+/// The selfie needs the whole face inside the photo and big enough to read, not a precise spot:
+/// dx / dy / distance are exactly 0 anywhere inside that zone and grow only when the face is cut
+/// by an edge, too small or too big. (B's voice moves to the next axis only inside its 0.1 dead
+/// zone, so a zone instead of a point also lets it get past "closer / farther".)
 nonisolated enum FaceTuning {
-    /// Where the centre of the face should be.
-    static let targetCenter = CGPoint(x: 0.5, y: 0.45)
-    /// Target face width, as a fraction of the frame width.
-    static let targetWidth: Double = 0.45
-    // B's voice gives one axis at a time (distance → left/right → up/down) and moves on only when
-    // the current axis is inside its dead zone (GuidanceTuning.deadZone = 0.1). With range 0.3 that
-    // zone was ±3% of the frame, unreachable by hand: the voice only ever said closer/farther.
-    // With 0.5 it's ±5% of the frame; `ready` (tolerance 0.12) becomes ±6%.
-    /// Centre offset that maps to ±1 on dx / dy.
-    static let positionRange: Double = 0.5
-    /// Width difference that maps to ±1 on distance.
-    static let sizeRange: Double = 0.5
+    /// Space kept free on every edge of the frame.
+    static let edgeMargin: Double = 0.05
+    /// Vision's box stops at the eyebrows and is tight on the sides: grow it by this fraction of
+    /// its size on every side, so forehead, chin and ears count as "the whole face".
+    static let facePadding: Double = 0.25
+    /// Face width (Vision box, fraction of the frame width): below = too small to read, above = too close.
+    static let minWidth: Double = 0.25
+    static let maxWidth: Double = 0.6
+    /// How far past an edge maps to ±1 on dx / dy.
+    static let edgeRange: Double = 0.25
+    /// How far outside [minWidth, maxWidth] maps to ±1 on distance.
+    static let sizeRange: Double = 0.25
     /// |dx|, |dy|, |distance| must all be below this for `ready`.
     static let alignedTolerance: Double = 0.12
     /// Max head turn left/right, in degrees, for `ready`.
@@ -40,9 +45,9 @@ nonisolated enum FaceTuning {
 /// - dy < 0 → move the phone UP,    dy > 0 → move it DOWN
 /// - distance < 0 → too far (move closer), distance > 0 → too close
 ///
-/// In the mirrored selfie frame, a face to the right of the target means the
-/// phone is too far left (like a hand mirror), so dx = -(x offset).
-/// A face below the target means the phone is too high, so dy = +(y offset).
+/// In the mirrored selfie frame, a face cut by the right edge means the phone is
+/// too far left (like a hand mirror), so dx < 0. A face cut by the bottom edge
+/// means the phone is too high, so dy > 0.
 nonisolated final class FaceAnalyzer: FrameAnalyzer, @unchecked Sendable {
     private typealias T = FaceTuning
 
@@ -66,23 +71,32 @@ nonisolated final class FaceAnalyzer: FrameAnalyzer, @unchecked Sendable {
         let quality = qualityRequest.results?.first?.faceCaptureQuality.map(Double.init) ?? 0
         let yaw = face.yaw.map { $0.doubleValue * 180 / .pi } ?? 0
 
-        // Flip Y to get top-left origin, as the user sees the frame.
+        // Flip Y to get top-left origin, as the user sees the frame, then pad to the whole face.
         let box = face.boundingBox
-        let topLeftBox = CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
-        let offsetX = Double(topLeftBox.midX - T.targetCenter.x)
-        let offsetY = Double(topLeftBox.midY - T.targetCenter.y)
+        let wholeFace = CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
+            .insetBy(dx: -box.width * T.facePadding, dy: -box.height * T.facePadding)
 
-        let dx = clampUnit(-offsetX / T.positionRange) * (T.mirrorFrontX ? -1 : 1)
-        let dy = clampUnit(offsetY / T.positionRange)
-        let distance = clampUnit((Double(box.width) - T.targetWidth) / T.sizeRange)
+        // How far the whole face goes past each edge margin (0 = inside).
+        let margin = T.edgeMargin
+        let cutLeft = max(0, margin - Double(wholeFace.minX))
+        let cutRight = max(0, Double(wholeFace.maxX) - (1 - margin))
+        let cutTop = max(0, margin - Double(wholeFace.minY))
+        let cutBottom = max(0, Double(wholeFace.maxY) - (1 - margin))
+
+        let dx = clampUnit(-(cutRight - cutLeft) / T.edgeRange) * (T.mirrorFrontX ? -1 : 1)
+        let dy = clampUnit((cutBottom - cutTop) / T.edgeRange)
+        let width = Double(box.width)
+        let distance = width < T.minWidth ? clampUnit((width - T.minWidth) / T.sizeRange)
+            : width > T.maxWidth ? clampUnit((width - T.maxWidth) / T.sizeRange)
+            : 0
         let aligned = abs(dx) < T.alignedTolerance && abs(dy) < T.alignedTolerance && abs(distance) < T.alignedTolerance
         let facing = abs(yaw) < T.maxYawDegrees
 
         result.position = Position(dx: dx, dy: dy, distance: distance,
                                    ready: aligned && facing && quality >= T.minCaptureQuality)
-        result.targetBox = topLeftBox
+        result.targetBox = wholeFace
         result.hint = aligned && !facing ? T.notFacingHint : nil
-        result.details = String(format: "quality %.2f  yaw %+.0f°", quality, yaw)
+        result.details = String(format: "quality %.2f  yaw %+.0f°  width %.2f", quality, yaw, width)
         return result
     }
 }
