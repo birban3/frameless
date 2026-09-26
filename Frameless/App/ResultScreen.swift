@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// End of the check: the three photos and every detail. Everything is read aloud when it opens.
+/// End of the check: the three photos and every detail. On opening it only says the check is finished
+/// (the details were read once, before confirming); "Read again" reads them on request.
 struct ResultScreen: View {
     let flow: FlowController
     let onReadAgain: () -> Void

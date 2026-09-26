@@ -110,11 +110,7 @@ final class ConfirmController {
         guard let data else { return finish(.unreadable) }
         self.data = data
         isExpired = data.isExpired()
-        var phrases: [String] = []
-        if isExpired, let expiry = data.expiryDate { phrases.append(Spoken.expired(expiry)) }
-        phrases.append(Spoken.detailsSummary(data))
-        phrases.append(canListen ? Spoken.sayYesOrNo : Spoken.tapOnlyYesOrNo)
-        ask(phrases.joined(separator: " "))
+        ask(Spoken.confirmQuestion(data, expired: isExpired, canListen: canListen))
     }
 
     private var canListen: Bool { !voiceFailed && listener.canListen }
@@ -145,9 +141,9 @@ final class ConfirmController {
             respond(to: answer)
         case .noAnswer:
             noAnswers += 1
-            // First silence: the question again. Then also the buttons.
+            // First silence: everything again. Then also the buttons.
             if noAnswers == 1, let data {
-                ask([Spoken.detailsSummary(data), Spoken.sayYesOrNo].joined(separator: " "))
+                ask(Spoken.confirmQuestion(data, expired: isExpired, canListen: true))
             } else {
                 ask([Spoken.tapYesOrNo, Spoken.sayYesOrNo].joined(separator: " "))
             }

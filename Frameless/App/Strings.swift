@@ -33,32 +33,39 @@ nonisolated enum Spoken {
         "This card expired in \(monthName(date.month)) \(date.year)."
     }
 
-    /// "Bianca Rossi, born 30 December 1964, document C, A, 0, …, valid until 2032."
-    static func detailsSummary(_ data: IdentityData) -> String {
-        var parts = ["\(fullName(data))"]
-        if let birth = data.birthDate { parts.append("born \(spoken(birth))") }
-        parts.append("document \(spelled(data.documentNumber))")
-        if let expiry = data.expiryDate { parts.append("valid until \(expiry.year)") }
-        return parts.joined(separator: ", ") + "."
-    }
-
-    /// Everything, field by field, for the final screen.
-    static func fullReadout(_ data: IdentityData?, expired: Bool) -> String {
-        guard let data else { return [identityComplete, detailsNotRead].joined(separator: " ") }
-        var parts = [identityComplete, savedOnPhone]
-        parts.append("Name: \(fullName(data)).")
-        if let birth = data.birthDate { parts.append("Born on \(spoken(birth)).") }
-        if !data.sex.isEmpty { parts.append("Sex: \(sexName(data.sex)).") }
+    /// Every field, in the order shown on screen. Said once, before asking for confirmation (and on "Read again").
+    static func allDetails(_ data: IdentityData) -> String {
+        var parts: [String] = []
+        if !data.surname.isEmpty { parts.append("Surname: \(data.surname.capitalized).") }
+        if !data.givenNames.isEmpty { parts.append("Name: \(data.givenNames.capitalized).") }
+        if let birth = data.birthDate { parts.append("Date of birth: \(spoken(birth)).") }
+        parts.append("Sex: \(sexName(data.sex)).")
         if !data.nationality.isEmpty { parts.append("Nationality: \(nationalityName(data.nationality)).") }
         parts.append("Document number: \(spelled(data.documentNumber)).")
-        if let expiry = data.expiryDate { parts.append("Valid until \(spoken(expiry)).") }
-        if expired { parts.append("This card has expired.") }
-        if !data.verified { parts.append(doubleCheck) }
+        if let expiry = data.expiryDate { parts.append("Valid until: \(spoken(expiry)).") }
         return parts.joined(separator: " ")
     }
 
-    static func fullName(_ data: IdentityData) -> String {
-        [data.givenNames, data.surname].filter { !$0.isEmpty }.map { $0.capitalized }.joined(separator: " ")
+    /// Before confirming: expiry warning, every field, a warning if not checked, the question.
+    static func confirmQuestion(_ data: IdentityData, expired: Bool, canListen: Bool) -> String {
+        var parts: [String] = []
+        if expired, let expiry = data.expiryDate { parts.append(Spoken.expired(expiry)) }
+        parts.append(allDetails(data))
+        if !data.verified { parts.append(doubleCheck) }
+        parts.append(canListen ? sayYesOrNo : tapOnlyYesOrNo)
+        return parts.joined(separator: " ")
+    }
+
+    /// "Read again" on the final screen.
+    static func readAgain(_ data: IdentityData?, expired: Bool) -> String {
+        guard let data else { return detailsNotRead }
+        return ([allDetails(data)] + (expired ? ["This card has expired."] : []) + (data.verified ? [] : [doubleCheck]))
+            .joined(separator: " ")
+    }
+
+    /// Final screen: only that it's finished (the details were read once, before confirming).
+    static func checkFinished(saved: Bool) -> String {
+        [identityComplete, saved ? savedOnPhone : detailsNotRead].joined(separator: " ")
     }
 
     /// "30 December 1964".

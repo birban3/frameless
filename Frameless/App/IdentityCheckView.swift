@@ -20,7 +20,7 @@ struct IdentityCheckView: View {
         case .intro: introScreen
         case .confirm: ConfirmScreen(confirm: confirm, onStartOver: startOver)
         case .done:
-            ResultScreen(flow: flow, onReadAgain: readOut, onStartOver: startOver, onDebug: { showDebugMenu = true })
+            ResultScreen(flow: flow, onReadAgain: readAgain, onStartOver: startOver, onDebug: { showDebugMenu = true })
         // One branch for every capture step, so SwiftUI keeps the same screen (and camera preview layer):
         // a new preview layer per step came up black, with the camera still running behind it.
         case .selfie, .cardFirstSide, .cardSecondSide, .rescanBack:
@@ -55,7 +55,7 @@ struct IdentityCheckView: View {
         }
         switch state {
         case .confirm: startConfirm()
-        case .done: readOut()
+        case .done: guidance.speak(Spoken.checkFinished(saved: flow.identity != nil))
         default: break
         }
     }
@@ -76,9 +76,9 @@ struct IdentityCheckView: View {
         }
     }
 
-    /// Everything on the final screen, aloud.
-    private func readOut() {
-        guidance.speak(Spoken.fullReadout(flow.identity, expired: flow.identity?.isExpired() ?? false))
+    /// "Read again": every detail, only when asked (they were already read before confirming).
+    private func readAgain() {
+        guidance.speak(Spoken.readAgain(flow.identity, expired: flow.identity?.isExpired() ?? false))
     }
 
     // MARK: - Screens
