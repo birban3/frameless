@@ -39,12 +39,12 @@ nonisolated enum FaceTuning {
     static let maxPitchDegrees: Double = 12
     /// Sign of Vision's pitch when the phone is BELOW eye level (face seen from below). Flip if the test says otherwise.
     static let pitchSignWhenPhoneLow: Double = -1
-    /// Phone's long axis away from vertical (CoreMotion gravity), degrees.
-    static let maxTiltFromUprightDegrees: Double = 15
+    /// Phone's long axis away from vertical (CoreMotion gravity), degrees. (15° blocked 85% of in-place frames.)
+    static let maxTiltFromUprightDegrees: Double = 20
     /// Phone rotation speed (rad/s): above it the hand is moving and the photo would blur.
     static let maxRotationRate: Double = 0.8
-    /// Min `faceCaptureQuality` (0…1).
-    static let minCaptureQuality: Double = 0.25
+    /// Min `faceCaptureQuality` (0…1). (0.25 blocked 71% of in-place frames.)
+    static let minCaptureQuality: Double = 0.2
     /// Mean luma of the face (0…255) below this: too dark.
     static let darkFaceLuma: Double = 70
 

@@ -4,6 +4,7 @@ import UIKit
 /// Full-screen camera for one capture step. The photo is taken automatically.
 struct CaptureScreen: View {
     let mode: CaptureMode
+    let title: String
     let capture: CaptureController
     /// Restarts the whole check from the selfie.
     let onStartOver: () -> Void
@@ -27,7 +28,7 @@ struct CaptureScreen: View {
                 if showOverlay {
                     CaptureDebugPanel(capture: capture)
                 }
-                Text(mode == .selfie ? ScreenText.selfieTitle : ScreenText.documentTitle)
+                Text(title)
                     .font(.title2.bold())
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)

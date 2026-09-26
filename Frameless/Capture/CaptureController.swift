@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Observation
 import UIKit
 
@@ -15,6 +16,10 @@ nonisolated enum CaptureTuning {
     static let maxGuidanceRate: Double = 15
     /// No target for this long → `guidance.stop()` (vibration off).
     static let noTargetStopAfter: Double = 0.5
+    /// Shutter sound played the moment the photo is taken (system camera shutter).
+    static let shutterSound: SystemSoundID = 1108
+    /// A hint missing for less than this (one jittery frame) doesn't restart its timer.
+    static let hintDebounce: Double = 0.7
     /// No target for this long → speak the "no target" hint.
     static let noTargetSpeakAfter: Double = 2
     /// Min seconds between two "no target" hints.
@@ -38,9 +43,9 @@ nonisolated enum CaptureTuning {
     /// A `CaptureHint` is spoken once it has lasted `after` seconds, then at most every `every` seconds.
     static func hintTiming(_ hint: CaptureHint) -> (after: Double, every: Double) {
         switch hint {
-        case .faceThePhone, .raiseToEyeLevel, .lowerToEyeLevel, .holdUpright, .moreLight, .holdStill, .holdFlat:
+        case .faceThePhone, .raiseToEyeLevel, .lowerToEyeLevel, .holdUpright, .moreLight, .holdStill, .holdFlat, .sameSide:
             (after: 1, every: 3)
-        case .glare, .backSide:
+        case .glare:
             (after: 2, every: 3)
         }
     }
@@ -52,6 +57,15 @@ nonisolated enum CaptureTuning {
         case .document: Spoken.noCard
         }
     }
+}
+
+/// A photo that passed the check (or was kept after the last retake).
+struct CapturedPhoto {
+    let image: UIImage
+    let mode: CaptureMode
+    let check: CheckResult
+    /// ID card: Claude's `side` if it gave one, otherwise what the camera saw.
+    let cardSide: CardSide?
 }
 
 // MARK: - Controller
@@ -83,7 +97,14 @@ final class CaptureController {
     private let checker = QualityChecker()
 
     @ObservationIgnored private var guidance: (any GuidanceOutput)?
-    @ObservationIgnored private var onPhoto: ((UIImage, CaptureMode, CheckResult) -> Void)?
+    @ObservationIgnored private var onPhoto: ((CapturedPhoto) -> Void)?
+    /// ID card, second side: the side already taken (seeing it again blocks the photo).
+    @ObservationIgnored private var avoidSide: CardSide?
+    /// ID card side the camera saw when the photo was taken.
+    @ObservationIgnored private var sideAtCapture: CardSide?
+    @ObservationIgnored private var hintLastSeen: TimeInterval = 0
+    /// Bumped on every photo check: a verdict that isn't for the latest check is dropped.
+    @ObservationIgnored private var checkID = 0
     /// Bumped on every start/stop so late frames and photos from a previous step are dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var readySince: TimeInterval?
@@ -109,12 +130,14 @@ final class CaptureController {
     }
 
     /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the photo once it's accepted
-    /// (or kept after the last retake), with its check.
-    func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode, CheckResult) -> Void) {
+    /// (or kept after the last retake). `avoidSide`: ID card side already taken, so this one must be the other.
+    func start(mode: CaptureMode, avoidSide: CardSide? = nil, guidance: any GuidanceOutput,
+               onPhoto: @escaping (CapturedPhoto) -> Void) {
         logBlockerStats()
         generation += 1
         let generation = generation
         self.mode = mode
+        self.avoidSide = avoidSide
         self.guidance = guidance
         self.onPhoto = onPhoto
         (guidance as? FlowGuidance)?.captureMode = mode
@@ -164,10 +187,11 @@ final class CaptureController {
 
     /// Debug: take the photo now. Without a camera (Simulator) it uses a placeholder.
     func captureNow() {
-        guard let mode, !isTakingPhoto else { return }
+        guard let mode, !isTakingPhoto, !isChecking else { return }
         if status == .running {
             takePhoto()
         } else {
+            photoFeedback()
             checkPhoto(Self.placeholderImage(for: mode), mode: mode)
         }
     }
@@ -184,9 +208,18 @@ final class CaptureController {
         lastFrameTime = now
         lastAnalysis = analysis
 
-        guard let position = analysis.position else { return noTarget(now: now) }
+        guard var position = analysis.position else { return noTarget(now: now) }
         noTargetSince = nil
         stoppedForNoTarget = false   // the next update() restarts the engine by itself
+
+        // ID card, second side: the camera sees the side already taken → no photo, say so.
+        var analysis = analysis
+        if let avoidSide, analysis.cardSide == avoidSide {
+            position.ready = false
+            analysis.hint = .sameSide
+            analysis.blockers.insert(.sameSide, at: 0)
+            lastAnalysis = analysis
+        }
 
         // Small tolerance so camera jitter doesn't drop frames at exactly 15 fps.
         if now - lastGuidanceUpdate >= 1 / CaptureTuning.maxGuidanceRate - 0.005 {
@@ -200,12 +233,14 @@ final class CaptureController {
             speakHintIfStuck(analysis.hint, now: now)
             // Status with the current reason: the hint, or the direction the voice would give.
             let direction = SpeechCoach.instruction(dx: position.dx, dy: position.dy, distance: position.distance, ready: false)
-            breakSilenceIfNeeded(now: now, reason: analysis.hint?.text ?? direction.text(for: mode))
+            breakSilenceIfNeeded(now: now, reason: analysis.hint?.text ?? direction.text(for: mode),
+                                 category: analysis.hint.map { "hint.\($0)" } ?? "direction.\(direction)")
             askForHelpIfStuck(now: now)
             return
         }
         currentHint = nil
         hintSince = nil
+        sideAtCapture = analysis.cardSide
         let since = readySince ?? now
         readySince = since
         if now - since >= CaptureTuning.readyHoldSeconds {
@@ -217,10 +252,14 @@ final class CaptureController {
     /// once it has lasted a moment, speak it, at most every few seconds.
     private func speakHintIfStuck(_ hint: CaptureHint?, now: TimeInterval) {
         guard let hint else {
-            currentHint = nil
-            hintSince = nil
+            // One jittery frame without the hint doesn't restart its timer.
+            if now - hintLastSeen > CaptureTuning.hintDebounce {
+                currentHint = nil
+                hintSince = nil
+            }
             return
         }
+        hintLastSeen = now
         if hint != currentHint {
             currentHint = hint
             hintSince = now
@@ -231,7 +270,7 @@ final class CaptureController {
               now - lastHintSpoken >= timing.every
         else { return }
         lastHintSpoken = now
-        say(hint.text, .hint)
+        say(hint.text, .hint, "hint.\(hint)")
     }
 
     /// No face / document in frame: no update(); stop the vibration after a moment,
@@ -253,9 +292,9 @@ final class CaptureController {
                now - stepStartedAt >= CaptureTuning.stepIntroGrace,
                now - lastNoTargetHint >= CaptureTuning.noTargetSpeakInterval {
                 lastNoTargetHint = now
-                say(CaptureTuning.noTargetHint(for: mode), .hint)
+                say(CaptureTuning.noTargetHint(for: mode), .hint, "hint.noTarget")
             }
-            breakSilenceIfNeeded(now: now, reason: CaptureTuning.noTargetHint(for: mode))
+            breakSilenceIfNeeded(now: now, reason: CaptureTuning.noTargetHint(for: mode), category: "hint.noTarget")
             askForHelpIfStuck(now: now)
         }
 
@@ -265,19 +304,20 @@ final class CaptureController {
     }
 
     /// Never leave the user alone: after `silenceLimit` seconds without a word, say what's going on.
-    private func breakSilenceIfNeeded(now: TimeInterval, reason: String) {
+    private func breakSilenceIfNeeded(now: TimeInterval, reason: String, category: String) {
         guard now - stepStartedAt >= CaptureTuning.stepIntroGrace,
               secondsSinceLastSpeech(now: now) >= CaptureTuning.silenceLimit
         else { return }
-        say(reason, .hint)
+        say(reason, .hint, "silence.\(category)")
     }
 
     // MARK: - Speech
 
-    private func say(_ text: String, _ priority: SpeechPriority) {
+    /// `category` goes to the `[Voice]` log instead of the text (never personal data).
+    private func say(_ text: String, _ priority: SpeechPriority, _ category: String) {
         lastSaidAt = Self.now()
         if let guidance = guidance as? FlowGuidance {
-            guidance.speak(text, priority: priority)
+            guidance.speak(text, priority: priority, category: category)
         } else {
             guidance?.speak(text)
         }
@@ -318,7 +358,7 @@ final class CaptureController {
         guard let mode, !isTakingPhoto else { return }
         isTakingPhoto = true
         readySince = nil
-        guidance?.lockOn()
+        photoFeedback()
         let generation = generation
         let completion: @MainActor @Sendable (UIImage?) -> Void = { [weak self] image in
             self?.didTakePhoto(image, mode: mode, generation: generation)
@@ -333,6 +373,13 @@ final class CaptureController {
             try? await Task.sleep(for: .seconds(CaptureTuning.photoTimeout))
             self?.photoTimedOut(generation: generation)
         }
+    }
+
+    /// The moment of the photo, in this order: shutter sound, double lockOn vibration
+    /// (then `checkPhoto` says "Photo taken. Checking it, one moment.").
+    private func photoFeedback() {
+        AudioServicesPlaySystemSound(CaptureTuning.shutterSound)
+        guidance?.lockOn()
     }
 
     private func didTakePhoto(_ image: UIImage?, mode: CaptureMode, generation: Int) {
@@ -351,34 +398,49 @@ final class CaptureController {
     private func checkPhoto(_ image: UIImage, mode: CaptureMode) {
         isChecking = true
         attempts += 1
-        say(Spoken.photoTakenChecking, .important)
+        say(Spoken.photoTakenChecking, .important, "check.taken")
         startWaitingFeedback()
         let generation = generation
+        checkID += 1
+        let checkID = checkID
         Task { [weak self, checker] in
             let result = await checker.check(image: image, mode: mode, context: .captured)
-            self?.photoChecked(result, image: image, mode: mode, generation: generation)
+            self?.photoChecked(result, image: image, mode: mode, generation: generation, checkID: checkID)
         }
     }
 
-    private func photoChecked(_ result: CheckResult, image: UIImage, mode: CaptureMode, generation: Int) {
-        guard generation == self.generation else { return }   // started over meanwhile
+    private func photoChecked(_ result: CheckResult, image: UIImage, mode: CaptureMode, generation: Int, checkID: Int) {
+        // Started over meanwhile, or not the latest check: drop it.
+        guard generation == self.generation, checkID == self.checkID, isChecking else { return }
         stopWaitingFeedback()
         isChecking = false
+        var result = result
+        // ID card side: Claude's answer first, what the camera saw otherwise.
+        let side = result.verdict.details.side.flatMap(CardSide.init(rawValue:)) ?? (mode == .document ? sideAtCapture : nil)
+        if let avoidSide, side == avoidSide {
+            result.verdict.ok = false
+            result.verdict.problem = "same_side"
+            result.verdict.action = Spoken.sameSide
+        }
         let verdict = result.verdict
-        lastVerdict = "\(result.offline ? "offline" : "Claude"): \(verdict.ok ? "ok" : verdict.problem ?? "not ok") (try \(attempts))"
+        lastVerdict = "\(result.offline ? "offline" : "Claude"): \(verdict.ok ? "ok" : verdict.problem ?? "not ok")"
+            + (side.map { " \($0.rawValue)" } ?? "") + " (try \(attempts))"
         let prefix = result.offline ? [Spoken.offlineCheck] : []
+        let photo = CapturedPhoto(image: image, mode: mode, check: result, cardSide: side)
 
         if verdict.ok {
-            say((prefix + [Spoken.photoAccepted]).joined(separator: " "), .important)
-            onPhoto?(image, mode, result)
+            say((prefix + [Spoken.photoAccepted]).joined(separator: " "), .important, "verdict.ok")
+            onPhoto?(photo)
         } else if attempts < CaptureTuning.maxAttempts {
-            say((prefix + [verdict.action, Spoken.tryAgain]).joined(separator: " "), .important)
+            say((prefix + [verdict.action, Spoken.tryAgain]).joined(separator: " "), .important,
+                "verdict.retake.\(verdict.problem ?? "other")")
             // Retake: guidance resumes with the next frame.
             readySince = nil
             lastHelpAt = Self.now()
         } else {
-            say((prefix + [verdict.action, Spoken.movingOn]).joined(separator: " "), .important)
-            onPhoto?(image, mode, result)
+            say((prefix + [verdict.action, Spoken.movingOn]).joined(separator: " "), .important,
+                "verdict.movingOn.\(verdict.problem ?? "other")")
+            onPhoto?(photo)
         }
     }
 
@@ -394,7 +456,7 @@ final class CaptureController {
                 (self.guidance as? FlowGuidance)?.waitingTick()
                 if !saidStillChecking, Self.now() - started >= CaptureTuning.stillCheckingAfter {
                     saidStillChecking = true
-                    self.say(Spoken.stillChecking, .important)
+                    self.say(Spoken.stillChecking, .important, "check.still")
                 }
             }
         }
@@ -432,7 +494,7 @@ final class CaptureController {
         // A photo was taken meanwhile, or the frame itself was fine: nothing to add.
         guard !isChecking, !isTakingPhoto, !result.verdict.ok else { return }
         let prefix = result.offline ? [Spoken.offlineCheck] : []
-        say((prefix + [result.verdict.action]).joined(separator: " "), .important)
+        say((prefix + [result.verdict.action]).joined(separator: " "), .important, "help.stuck.\(result.verdict.problem ?? "other")")
     }
 
     private func photoTimedOut(generation: Int) {
@@ -448,7 +510,7 @@ final class CaptureController {
         status = newStatus
         print("[Capture] camera \(newStatus)")
         if newStatus == .denied {
-            say(Spoken.cameraOff, .important)
+            say(Spoken.cameraOff, .important, "camera.denied")
         }
     }
 
@@ -473,6 +535,7 @@ final class CaptureController {
         stoppedForNoTarget = false
         currentHint = nil
         hintSince = nil
+        sideAtCapture = nil
         lastFrameTime = nil
         lastAnalysis = nil
         fps = 0

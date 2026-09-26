@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Root screen: intro → selfie → document → done.
+/// Root screen: intro → selfie → ID card (one side, then the other) → done.
 struct IdentityCheckView: View {
     let guidance: any GuidanceOutput
 
@@ -17,8 +17,9 @@ struct IdentityCheckView: View {
     @ViewBuilder private var content: some View {
         switch flow.state {
         case .intro: introScreen
-        case .selfie: captureScreen(.selfie)
-        case .document: captureScreen(.document)
+        case .selfie: captureScreen(.selfie, title: ScreenText.selfieTitle)
+        case .cardFirstSide: captureScreen(.document, title: ScreenText.documentTitle)
+        case .cardSecondSide: captureScreen(.document, title: ScreenText.cardSecondSideTitle)
         case .done: doneScreen
         }
     }
@@ -31,15 +32,13 @@ struct IdentityCheckView: View {
     }
 
     private func enter(_ state: FlowState) {
-        switch state {
-        case .intro, .done:
+        if let mode = state.captureMode {
+            capture.start(mode: mode, avoidSide: flow.sideToAvoid, guidance: guidance) { photo in
+                flow.didCapture(photo)
+            }
+        } else {
             capture.stop()
             guidance.stop()
-        case .selfie, .document:
-            let mode: CaptureMode = state == .selfie ? .selfie : .document
-            capture.start(mode: mode, guidance: guidance) { image, mode, check in
-                flow.didCapture(image, mode: mode, check: check)
-            }
         }
         if let phrase = state.announcement {
             guidance.speak(phrase)
@@ -70,8 +69,8 @@ struct IdentityCheckView: View {
         .padding()
     }
 
-    private func captureScreen(_ mode: CaptureMode) -> some View {
-        CaptureScreen(mode: mode, capture: capture, onStartOver: startOver)
+    private func captureScreen(_ mode: CaptureMode, title: String) -> some View {
+        CaptureScreen(mode: mode, title: title, capture: capture, onStartOver: startOver)
     }
 
     private var doneScreen: some View {
@@ -80,9 +79,10 @@ struct IdentityCheckView: View {
             Text(ScreenText.allDone)
                 .font(.largeTitle.bold())
                 .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 16) {
-                thumbnail(flow.selfieImage, label: ScreenText.selfieTitle)
-                thumbnail(flow.documentImage, label: ScreenText.documentTitle)
+            HStack(spacing: 12) {
+                thumbnail(flow.selfie?.image, label: ScreenText.selfieTitle)
+                thumbnail(flow.cardFirstSide?.image, label: Self.cardLabel(flow.cardFirstSide?.cardSide))
+                thumbnail(flow.cardSecondSide?.image, label: Self.cardLabel(flow.cardSecondSide?.cardSide))
             }
             Spacer()
             Button(action: startOver) {
@@ -104,6 +104,14 @@ struct IdentityCheckView: View {
             Button(ScreenText.debug) { showDebugMenu = true }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private static func cardLabel(_ side: CardSide?) -> String {
+        switch side {
+        case .front: ScreenText.cardFront
+        case .back: ScreenText.cardBack
+        case nil: ScreenText.cardUnknownSide
         }
     }
 

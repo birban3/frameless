@@ -13,7 +13,8 @@ nonisolated enum Spoken {
     static let selfieIntro = "Step 1 of 3: your selfie. Hold the phone at eye level, in front of your face."
     static let selfieDone = "Great, your selfie is done."
     static let documentIntro = "Step 2 of 3: your ID card. Place the card on a table and hold the phone above it."
-    static let finished = "Both photos are taken."
+    static let turnCardOver = "Good. Now turn the card over."
+    static let finished = "All photos are taken."
 
     // Photo check
     static let photoTakenChecking = "Photo taken. Checking it, one moment."
@@ -40,6 +41,7 @@ nonisolated enum Spoken {
         case "face_turned": faceThePhone
         case "eyes_closed": "Keep your eyes open."
         case "no_card": "No card found. Place the card on the table under the phone."
+        case "card_too_small": "The card is too small. Lower the phone a little."
         case "corners_cut_off": "A corner of the card is cut off. Raise the phone a little."
         case "card_covered": "Something is covering the card. Move your fingers away."
         case "glare": glare
@@ -63,9 +65,9 @@ nonisolated enum Spoken {
 
     // Capture hints: ID card
     static let noCard = "No card. Move the phone slowly."
-    static let holdFlat = "Hold the phone flat."
+    static let holdFlat = "Hold the phone flat, parallel to the card."
     static let glare = "Glare on the card. Tilt it slightly."
-    static let backSide = "This is the back. Turn the card over."
+    static let sameSide = "That's the same side. Please turn the card over."
     static let cameraOff = "Camera access is off. Turn it on in Settings."
 }
 
@@ -111,6 +113,10 @@ nonisolated enum ScreenText {
     // Capture
     static let selfieTitle = "Selfie"
     static let documentTitle = "ID card"
+    static let cardSecondSideTitle = "ID card, other side"
+    static let cardFront = "ID card front"
+    static let cardBack = "ID card back"
+    static let cardUnknownSide = "ID card"
     static let startOver = "Start over"
     static let startOverHint = "Restarts the identity check from the selfie."
     static let cameraOff = "Camera access is off."

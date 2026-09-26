@@ -62,8 +62,7 @@ final class SpeechCoach {
     @ObservationIgnored private var candidateSince: TimeInterval = 0
     @ObservationIgnored private var lastSpokenPhrase: Phrase?
     @ObservationIgnored private var lastSpokenAt: TimeInterval = -Double.infinity
-    /// Frasi in coda nel sintetizzatore e priorità più alta tra quelle in coda.
-    @ObservationIgnored private var pending: Set<ObjectIdentifier> = []
+    /// Priorità più alta tra le frasi in coda nel sintetizzatore (vale solo mentre parla).
     @ObservationIgnored private var pendingPriority = SpeechPriority.direction
     /// Con VoiceOver: fino a quando stimiamo che la voce sia occupata, e con che priorità.
     @ObservationIgnored private var voiceOverBusyUntil: TimeInterval = 0
@@ -74,7 +73,7 @@ final class SpeechCoach {
 
     init() {
         synthesizer.delegate = delegate
-        delegate.onDone = { [weak self] id in self?.utteranceEnded(id) }
+        delegate.onDone = { [weak self] in self?.utteranceEnded() }
     }
 
     /// Secondi da quando la voce ha smesso di parlare (0 mentre parla).
@@ -102,7 +101,7 @@ final class SpeechCoach {
             if phrase == .holdStill { return }   // "fermo" una volta sola finché resti allineato
             guard now - lastSpokenAt >= SpeechTuning.repeatSamePhraseAfter else { return }
         }
-        if say(text, priority: .direction) {
+        if say(text, priority: .direction, category: "direction.\(phrase)") {
             lastSpokenPhrase = phrase
         }
     }
@@ -136,8 +135,9 @@ final class SpeechCoach {
     }
 
     /// Dice `text` rispettando le priorità. false = rinunciato perché la voce è occupata da qualcosa di più importante.
+    /// `category` va nel log `[Voice]` al posto del testo (mai dati personali).
     @discardableResult
-    func say(_ text: String, priority: SpeechPriority) -> Bool {
+    func say(_ text: String, priority: SpeechPriority, category: String) -> Bool {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return false }
         let now = Self.now()
@@ -145,7 +145,10 @@ final class SpeechCoach {
         if UIAccessibility.isVoiceOverRunning {
             // Con VoiceOver attivo parla VoiceOver: niente seconda voce sovrapposta.
             let busy = now < voiceOverBusyUntil
-            if busy && priority < .important && priority <= voiceOverPriority { return false }
+            if busy && priority < .important && priority <= voiceOverPriority {
+                Self.log("skipped", category, priority)
+                return false
+            }
             // Le frasi importanti si mettono in coda (mai tagliate); le altre interrompono solo direzioni.
             let queue = priority == .important || (busy && voiceOverPriority >= priority)
             let announcement = NSAttributedString(string: message, attributes: [
@@ -164,14 +167,16 @@ final class SpeechCoach {
                 } else if priority > pendingPriority {
                     cancelAll()
                 } else {
+                    Self.log("skipped", category, priority)
                     return false
                 }
+            } else {
+                pendingPriority = .direction   // niente in coda: si riparte da zero
             }
             activateAudioSessionIfNeeded()
             let utterance = AVSpeechUtterance(string: message)
             utterance.voice = AVSpeechSynthesisVoice(language: Spoken.language)
             utterance.rate = SpeechTuning.rate
-            pending.insert(ObjectIdentifier(utterance))
             pendingPriority = max(pendingPriority, priority)
             synthesizer.speak(utterance)
         }
@@ -179,25 +184,31 @@ final class SpeechCoach {
         lastSpokenAt = now
         lastActivityAt = now
         lastSpoken = message
+        Self.log("said", category, priority)
         return true
     }
 
     // MARK: - Stato della voce
 
+    /// Occupata = il sintetizzatore sta parlando (o VoiceOver, stimato). Non dipende dal riconoscere
+    /// le singole frasi nei callback: prima un confronto d'identità mancato la lasciava "occupata" per
+    /// sempre e la regola dei 5 s di silenzio non scattava mai.
     private func isBusy(now: TimeInterval) -> Bool {
-        !pending.isEmpty || now < voiceOverBusyUntil
+        synthesizer.isSpeaking || now < voiceOverBusyUntil
     }
 
     private func cancelAll() {
-        pending.removeAll()   // i didCancel in arrivo non trovano più le frasi tagliate
         pendingPriority = .direction
         synthesizer.stopSpeaking(at: .immediate)
     }
 
-    private func utteranceEnded(_ id: ObjectIdentifier) {
-        guard pending.remove(id) != nil else { return }
+    private func utteranceEnded() {
         lastActivityAt = Self.now()
-        if pending.isEmpty { pendingPriority = .direction }
+        if !synthesizer.isSpeaking { pendingPriority = .direction }
+    }
+
+    private static func log(_ what: String, _ category: String, _ priority: SpeechPriority) {
+        print("[Voice] \(what): \(category) (\(priority))")
     }
 
     private func activateAudioSessionIfNeeded() {
@@ -218,19 +229,18 @@ final class SpeechCoach {
 
 /// Riporta sul main actor la fine (o l'interruzione) di ogni frase.
 private nonisolated final class SynthesizerDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    var onDone: (@MainActor (ObjectIdentifier) -> Void)?
+    var onDone: (@MainActor () -> Void)?
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        ended(utterance)
+        ended()
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        ended(utterance)
+        ended()
     }
 
-    private func ended(_ utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
+    private func ended() {
         let onDone = onDone
-        Task { @MainActor in onDone?(id) }
+        Task { @MainActor in onDone?() }
     }
 }

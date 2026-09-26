@@ -17,14 +17,20 @@ nonisolated struct FrameAnalysis: Sendable {
     var hint: CaptureHint?
     /// Every condition failing on this frame, most important first ("blocked by" in the overlay).
     var blockers: [ReadyBlocker] = []
+    /// ID card: which side the camera sees (nil = can't tell yet).
+    var cardSide: CardSide?
     /// Analyzer-specific values for the debug overlay.
     var details: String = ""
+}
+
+nonisolated enum CardSide: String, Sendable {
+    case front, back
 }
 
 /// What blocks the photo besides position, as a phrase. Timings are in `CaptureTuning`.
 nonisolated enum CaptureHint: Equatable, Sendable {
     case faceThePhone, raiseToEyeLevel, lowerToEyeLevel, holdUpright, moreLight, holdStill
-    case holdFlat, glare, backSide
+    case holdFlat, glare, sameSide
 
     var text: String {
         switch self {
@@ -36,7 +42,7 @@ nonisolated enum CaptureHint: Equatable, Sendable {
         case .holdStill: Spoken.holdStill
         case .holdFlat: Spoken.holdFlat
         case .glare: Spoken.glare
-        case .backSide: Spoken.backSide
+        case .sameSide: Spoken.sameSide
         }
     }
 }
@@ -46,7 +52,7 @@ nonisolated enum ReadyBlocker: String, CaseIterable, Sendable {
     // Selfie
     case tilt, pitch, yaw, roll, dark, shake, quality
     // ID card
-    case perspective, motion, glare, backSide
+    case perspective, motion, glare, sameSide
 }
 
 /// Turns camera frames into a `Position`. Called on the camera's video queue.

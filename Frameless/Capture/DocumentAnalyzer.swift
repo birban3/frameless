@@ -21,10 +21,13 @@ nonisolated enum DocumentTuning {
     static let sizeRange: Double = 0.25
     /// |dx|, |dy|, |distance| must all be below this for `ready`.
     static let alignedTolerance: Double = 0.12
-    /// Max relative length difference between opposite sides: above it the phone isn't parallel to the card.
-    static let maxPerspective: Double = 0.08
-    /// Max centre movement between two frames, in frame widths: above it the photo would blur.
-    static let maxFrameMotion: Double = 0.015
+    /// Max relative length difference between opposite sides, averaged over `perspectiveFrames`:
+    /// above it the phone isn't parallel to the card. (0.08 blocked 97% of the in-place frames by hand.)
+    static let maxPerspective: Double = 0.18
+    static let perspectiveFrames = 5
+    /// Max centre movement between two frames (frame widths), averaged over `motionFrames`: above it the photo would blur.
+    static let maxFrameMotion: Double = 0.022
+    static let motionFrames = 3
 
     /// Glare: luma at or above this (full range 0…255) counts as burnt out…
     static let glareLuma: UInt8 = 250
@@ -33,7 +36,7 @@ nonisolated enum DocumentTuning {
     /// Measure glare on every Nth pixel, in both directions.
     static let glareSampleStep = 4
 
-    /// Look for the MRZ (back side) every this many frames (~0.5 s at 15 fps).
+    /// Look for the side every this many frames (~0.5 s at 15 fps): MRZ = back, portrait = front.
     static let textCheckEveryFrames = 8
     /// MRZ filler: seen on the back of the CIE, never on the front.
     static let mrzMarker = "<<<"
@@ -85,17 +88,23 @@ nonisolated final class DocumentAnalyzer: FrameAnalyzer, @unchecked Sendable {
         request.usesLanguageCorrection = false
         return request
     }()
+    /// The portrait printed on the front of the card.
+    private let portraitRequest = VNDetectFaceRectanglesRequest()
     private var previousCenter: CGPoint?
+    private var recentPerspective: [Double] = []
+    private var recentMotion: [Double] = []
     private var framesSinceTextCheck = T.textCheckEveryFrames
-    private var isBackSide = false
+    private var side: CardSide?
 
     func analyze(_ pixelBuffer: CVPixelBuffer) -> FrameAnalysis {
         let frameSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
         var result = FrameAnalysis(frameSize: frameSize, tolerance: T.alignedTolerance)
         guard let card = detectCard(in: pixelBuffer, frameSize: frameSize) else {
             previousCenter = nil
+            recentPerspective.removeAll()
+            recentMotion.removeAll()
             framesSinceTextCheck = T.textCheckEveryFrames   // check the side as soon as a card shows up
-            isBackSide = false
+            side = nil
             return result
         }
 
@@ -124,25 +133,27 @@ nonisolated final class DocumentAnalyzer: FrameAnalyzer, @unchecked Sendable {
         let glare = glareFraction(in: pixelBuffer, quad: card.corners)
         updateSide(in: pixelBuffer, cardBox: box)
 
-        let flat = card.perspective < T.maxPerspective
-        let steady = motion < T.maxFrameMotion
+        // Averaged over a few frames: one jittery corner shouldn't block the photo.
+        let perspective = Self.average(appending: card.perspective, to: &recentPerspective, keeping: T.perspectiveFrames)
+        let averageMotion = Self.average(appending: motion, to: &recentMotion, keeping: T.motionFrames)
+        let flat = perspective < T.maxPerspective
+        let steady = averageMotion < T.maxFrameMotion
         let noGlare = glare <= T.maxGlareFraction
 
-        result.position = Position(dx: dx, dy: dy, distance: distance,
-                                   ready: aligned && flat && steady && noGlare && !isBackSide)
+        result.position = Position(dx: dx, dy: dy, distance: distance, ready: aligned && flat && steady && noGlare)
         result.targetQuad = card.corners
         result.targetBox = box
-        result.blockers = [(isBackSide, ReadyBlocker.backSide), (!noGlare, .glare), (!flat, .perspective), (!steady, .motion)]
+        result.cardSide = side
+        result.blockers = [(!noGlare, ReadyBlocker.glare), (!flat, .perspective), (!steady, .motion)]
             .filter(\.0).map(\.1)
-        // The wrong side matters wherever the card is; the rest only once it's framed.
-        result.hint = isBackSide ? .backSide
-            : !aligned ? nil
+        // Only once the card is framed (otherwise directions come first).
+        result.hint = !aligned ? nil
             : !noGlare ? .glare
             : !flat ? .holdFlat
             : !steady ? .holdStill
             : nil
-        result.details = String(format: "persp %.2f  glare %.3f  motion %.3f  ", card.perspective, glare, motion)
-            + (isBackSide ? "BACK  " : "") + card.source
+        result.details = String(format: "persp %.2f  glare %.3f  motion %.3f  side %@  ",
+                                perspective, glare, averageMotion, side?.rawValue ?? "?") + card.source
         return result
     }
 
@@ -207,10 +218,16 @@ nonisolated final class DocumentAnalyzer: FrameAnalyzer, @unchecked Sendable {
         return true
     }
 
+    private static func average(appending value: Double, to values: inout [Double], keeping count: Int) -> Double {
+        values.append(value)
+        if values.count > count { values.removeFirst(values.count - count) }
+        return values.reduce(0, +) / Double(values.count)
+    }
+
     // MARK: - Side
 
-    /// Every few frames, read the text on the card: an MRZ ("<<<") means it's the back.
-    /// The result holds until the next check.
+    /// Every few frames: an MRZ ("<<<") means the back, the printed portrait means the front,
+    /// neither means we can't tell yet. The result holds until the next check.
     private func updateSide(in pixelBuffer: CVPixelBuffer, cardBox: CGRect) {
         framesSinceTextCheck += 1
         guard framesSinceTextCheck >= T.textCheckEveryFrames else { return }
@@ -221,9 +238,16 @@ nonisolated final class DocumentAnalyzer: FrameAnalyzer, @unchecked Sendable {
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         guard !region.isNull, region.width > 0, region.height > 0 else { return }
         textRequest.regionOfInterest = region
-        guard (try? handler.perform([textRequest], on: pixelBuffer, orientation: .up)) != nil else { return }
+        portraitRequest.regionOfInterest = region
+        guard (try? handler.perform([textRequest, portraitRequest], on: pixelBuffer, orientation: .up)) != nil else { return }
         let text = (textRequest.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-        isBackSide = text.contains(T.mrzMarker)
+        if text.contains(T.mrzMarker) {
+            side = .back
+        } else if !(portraitRequest.results ?? []).isEmpty {
+            side = .front
+        } else {
+            side = nil
+        }
     }
 }
 
