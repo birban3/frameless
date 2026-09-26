@@ -6,6 +6,12 @@ nonisolated enum CameraStatus: Equatable, Sendable {
     case failed(String)
 }
 
+/// Something photographed up close: its real width and how much of the frame width it should fill.
+nonisolated struct CloseUpSubject: Sendable {
+    var widthMM: Double
+    var frameFill: Double
+}
+
 /// Owns the capture session. Session work runs on `sessionQueue`,
 /// frames arrive on `videoQueue`; nothing heavy touches the main thread.
 ///
@@ -57,7 +63,8 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
     }
 
     /// Starts the session on the given camera, or switches camera if it's already running.
-    func start(position: AVCaptureDevice.Position) {
+    /// `closeUp` sets near-range focus and, if needed, zoom for a subject held close to the lens.
+    func start(position: AVCaptureDevice.Position, closeUp: CloseUpSubject? = nil) {
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
             sessionQueue.suspend()
             AVCaptureDevice.requestAccess(for: .video) { [sessionQueue] _ in sessionQueue.resume() }
@@ -67,7 +74,10 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
             guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return report(.denied) }
             guard useCamera(at: position) else { return report(.unavailable) }
             if !session.isRunning { session.startRunning() }
-            if let device = input?.device { limitFrameRate(of: device) }
+            if let device = input?.device {
+                limitFrameRate(of: device)
+                configureFocus(of: device, closeUp: closeUp)
+            }
             report(session.isRunning ? .running : .failed("Session did not start"))
         }
     }
@@ -165,6 +175,37 @@ nonisolated final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleB
             device.unlockForConfiguration()
         } catch {
             print("[Camera] can't set frame rate: \(error)")
+        }
+    }
+
+    /// Continuous autofocus, restricted to near range for close-ups. If the subject would have to be
+    /// closer than the lens can focus to fill the frame, zoom in so the user holds the phone farther away
+    /// (same idea as Apple's AVCamBarcode sample).
+    private func configureFocus(of device: AVCaptureDevice, closeUp: CloseUpSubject?) {
+        var zoom = 1.0
+        if let closeUp, device.minimumFocusDistance > 0 {
+            // videoFieldOfView is along the sensor's long side; the portrait frame width is its short side.
+            let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            let shortToLong = Double(min(dimensions.width, dimensions.height)) / Double(max(dimensions.width, dimensions.height))
+            let longFOV = Double(device.activeFormat.videoFieldOfView) * .pi / 180
+            let widthFOV = 2 * atan(tan(longFOV / 2) * shortToLong)
+            let frameWidthMM = closeUp.widthMM / closeUp.frameFill
+            let subjectDistanceMM = frameWidthMM / (2 * tan(widthFOV / 2))
+            zoom = max(1, Double(device.minimumFocusDistance) / subjectDistanceMM)
+        }
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isAutoFocusRangeRestrictionSupported {
+                device.autoFocusRangeRestriction = closeUp == nil ? .none : .near
+            }
+            device.videoZoomFactor = CGFloat(min(zoom, Double(device.activeFormat.videoMaxZoomFactor), 3))
+            device.unlockForConfiguration()
+            print("[Camera] zoom \(String(format: "%.2f", device.videoZoomFactor)), min focus \(device.minimumFocusDistance) mm")
+        } catch {
+            print("[Camera] can't configure focus: \(error)")
         }
     }
 

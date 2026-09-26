@@ -19,6 +19,10 @@ nonisolated enum CaptureTuning {
     static let stepIntroGrace: Double = 4
     /// Min seconds between "no target" log lines.
     static let noTargetLogInterval: Double = 1
+    /// Aligned but blocked by the analyzer's hint (head turned, phone tilted) for this long → speak it.
+    static let hintSpeakAfter: Double = 1.5
+    /// Min seconds between two such hints.
+    static let hintSpeakInterval: Double = 4
 
     /// Short, non-visual hint spoken when the target is missing.
     static func noTargetHint(for mode: CaptureMode) -> String {
@@ -45,6 +49,7 @@ final class CaptureController {
 
     let camera = CameraManager()
     private let faceAnalyzer = FaceAnalyzer()
+    private let documentAnalyzer = DocumentAnalyzer()
 
     @ObservationIgnored private var guidance: (any GuidanceOutput)?
     @ObservationIgnored private var onPhoto: ((UIImage, CaptureMode) -> Void)?
@@ -58,6 +63,8 @@ final class CaptureController {
     @ObservationIgnored private var stoppedForNoTarget = false
     @ObservationIgnored private var lastNoTargetHint: TimeInterval = -.infinity
     @ObservationIgnored private var stepStartedAt: TimeInterval = 0
+    @ObservationIgnored private var hintSince: TimeInterval?
+    @ObservationIgnored private var lastHintSpoken: TimeInterval = -.infinity
 
     /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the captured photo.
     func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode) -> Void) {
@@ -69,16 +76,19 @@ final class CaptureController {
         resetTracking()
         stepStartedAt = ProcessInfo.processInfo.systemUptime
 
-        // Document analysis comes in Milestone 3; until then the step only has the preview.
-        let analyzer: (any FrameAnalyzer)? = mode == .selfie ? faceAnalyzer : nil
-        camera.setFrameHandler(analyzer.map { analyzer in
-            { @Sendable [weak self] pixelBuffer in
-                let analysis = analyzer.analyze(pixelBuffer)
-                DispatchQueue.main.async { self?.handle(analysis, generation: generation) }
-            }
-        })
+        let analyzer: any FrameAnalyzer = mode == .selfie ? faceAnalyzer : documentAnalyzer
+        camera.setFrameHandler { @Sendable [weak self] pixelBuffer in
+            let analysis = analyzer.analyze(pixelBuffer)
+            DispatchQueue.main.async { self?.handle(analysis, generation: generation) }
+        }
         camera.setStatusHandler { [weak self] status in self?.statusChanged(status) }
-        camera.start(position: mode == .selfie ? .front : .back)
+        switch mode {
+        case .selfie:
+            camera.start(position: .front)
+        case .document:
+            camera.start(position: .back, closeUp: CloseUpSubject(widthMM: DocumentTuning.cardWidthMM,
+                                                                  frameFill: DocumentTuning.targetWidth))
+        }
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
@@ -127,8 +137,10 @@ final class CaptureController {
 
         guard position.ready else {
             readySince = nil
+            speakHintIfStuck(analysis.hint, now: now)
             return
         }
+        hintSince = nil
         let since = readySince ?? now
         readySince = since
         if now - since >= CaptureTuning.readyHoldSeconds {
@@ -136,10 +148,28 @@ final class CaptureController {
         }
     }
 
+    /// Aligned, but something `Position` can't express blocks the photo: B would only say "hold still",
+    /// so after a moment speak the analyzer's hint, at most every few seconds.
+    private func speakHintIfStuck(_ hint: String?, now: TimeInterval) {
+        guard let hint else {
+            hintSince = nil
+            return
+        }
+        let since = hintSince ?? now
+        hintSince = since
+        guard now - since >= CaptureTuning.hintSpeakAfter,
+              now - stepStartedAt >= CaptureTuning.stepIntroGrace,
+              now - lastHintSpoken >= CaptureTuning.hintSpeakInterval
+        else { return }
+        lastHintSpoken = now
+        guidance?.speak(hint)
+    }
+
     /// No face / document in frame: no update(); stop the vibration after a moment,
     /// then give a short spoken hint, repeated at most every few seconds.
     private func noTarget(now: TimeInterval) {
         readySince = nil
+        hintSince = nil
         let since = noTargetSince ?? now
         noTargetSince = since
         let elapsed = now - since
@@ -212,6 +242,7 @@ final class CaptureController {
         readySince = nil
         noTargetSince = nil
         stoppedForNoTarget = false
+        hintSince = nil
         lastFrameTime = nil
         lastAnalysis = nil
         fps = 0

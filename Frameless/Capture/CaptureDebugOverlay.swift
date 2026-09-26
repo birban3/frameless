@@ -5,35 +5,43 @@ nonisolated enum DebugSettings {
     static let overlayKey = "debug.captureOverlay"
 }
 
-/// Target box drawn over the camera preview. Must share the preview's frame
-/// (both full screen, aspect-fill).
+/// Target outline drawn over the camera preview: face box or card corners.
+/// Must share the preview's frame (both full screen, aspect-fill).
 struct CaptureDebugBox: View {
     let capture: CaptureController
 
     var body: some View {
         GeometryReader { geometry in
-            if let analysis = capture.lastAnalysis, let box = analysis.targetBox {
-                let rect = Self.aspectFillRect(box, frame: analysis.frameSize, in: geometry.size)
-                Rectangle()
-                    .stroke(analysis.position?.ready == true ? Color.green : Color.yellow, lineWidth: 3)
-                    .frame(width: rect.width, height: rect.height)
-                    .position(x: rect.midX, y: rect.midY)
+            if let analysis = capture.lastAnalysis {
+                let color = analysis.position?.ready == true ? Color.green : Color.yellow
+                if let quad = analysis.targetQuad, quad.count == 4 {
+                    Path { path in
+                        path.addLines(quad.map { Self.aspectFillPoint($0, frame: analysis.frameSize, in: geometry.size) })
+                        path.closeSubpath()
+                    }
+                    .stroke(color, lineWidth: 3)
+                } else if let box = analysis.targetBox {
+                    let topLeft = Self.aspectFillPoint(CGPoint(x: box.minX, y: box.minY), frame: analysis.frameSize, in: geometry.size)
+                    let bottomRight = Self.aspectFillPoint(CGPoint(x: box.maxX, y: box.maxY), frame: analysis.frameSize, in: geometry.size)
+                    Rectangle()
+                        .stroke(color, lineWidth: 3)
+                        .frame(width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y)
+                        .position(x: (topLeft.x + bottomRight.x) / 2, y: (topLeft.y + bottomRight.y) / 2)
+                }
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    /// Maps a normalized top-left rect in the frame to view points, for `.resizeAspectFill`.
-    static func aspectFillRect(_ rect: CGRect, frame: CGSize, in view: CGSize) -> CGRect {
+    /// Maps a normalized top-left point in the frame to view points, for `.resizeAspectFill`.
+    static func aspectFillPoint(_ point: CGPoint, frame: CGSize, in view: CGSize) -> CGPoint {
         guard frame.width > 0, frame.height > 0 else { return .zero }
         let scale = max(view.width / frame.width, view.height / frame.height)
         let width = frame.width * scale
         let height = frame.height * scale
-        let originX = (view.width - width) / 2
-        let originY = (view.height - height) / 2
-        return CGRect(x: originX + rect.minX * width, y: originY + rect.minY * height,
-                      width: rect.width * width, height: rect.height * height)
+        return CGPoint(x: (view.width - width) / 2 + point.x * width,
+                       y: (view.height - height) / 2 + point.y * height)
     }
 }
 
@@ -49,13 +57,13 @@ struct CaptureDebugPanel: View {
                     Text("\(analysis.details)   \(String(format: "%.1f", capture.fps)) fps")
                     Text("ready: \(position.ready ? "YES" : "no")")
                         .foregroundStyle(position.ready ? .green : .white)
-                    Text("move: \(Self.moveHint(position, tolerance: analysis.tolerance))")
+                    Text("move: \(Self.moveHint(position, tolerance: analysis.tolerance, hint: analysis.hint))")
                         .bold()
                 } else {
                     Text("no target   \(String(format: "%.1f", capture.fps)) fps")
                 }
             } else {
-                Text(capture.mode == .document ? "document analysis: Milestone 3" : "waiting for frames… (\(String(describing: capture.status)))")
+                Text("waiting for frames… (\(String(describing: capture.status)))")
             }
             Button("Capture now") { capture.captureNow() }
                 .buttonStyle(.bordered)
@@ -70,12 +78,12 @@ struct CaptureDebugPanel: View {
     }
 
     /// Same semantics as `Position`: instructions for moving the PHONE, largest first.
-    static func moveHint(_ position: Position, tolerance: Double) -> String {
+    static func moveHint(_ position: Position, tolerance: Double, hint: String?) -> String {
         var moves: [(amount: Double, word: String)] = []
         if abs(position.dx) >= tolerance { moves.append((abs(position.dx), position.dx < 0 ? "right" : "left")) }
         if abs(position.dy) >= tolerance { moves.append((abs(position.dy), position.dy < 0 ? "up" : "down")) }
         if abs(position.distance) >= tolerance { moves.append((abs(position.distance), position.distance < 0 ? "closer" : "farther")) }
-        if moves.isEmpty { return position.ready ? "hold still" : "aligned, waiting (yaw/quality)" }
+        if moves.isEmpty { return position.ready ? "hold still" : (hint ?? "aligned, waiting (quality/steady)") }
         return moves.sorted { $0.amount > $1.amount }.map(\.word).joined(separator: ", ")
     }
 }

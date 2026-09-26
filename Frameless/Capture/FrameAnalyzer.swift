@@ -7,10 +7,15 @@ nonisolated struct FrameAnalysis: Sendable {
     var position: Position?
     /// Target box, normalized 0…1, origin top-left, in the frame as the user sees it.
     var targetBox: CGRect?
+    /// Target corners (top-left, top-right, bottom-right, bottom-left), same coordinates. Documents only.
+    var targetQuad: [CGPoint]?
     /// Pixel size of the analysed (already rotated) frame.
     var frameSize: CGSize
     /// |dx|, |dy|, |distance| below this count as aligned.
     var tolerance: Double
+    /// Short spoken hint when aligned but something `Position` can't express blocks `ready`
+    /// (head turned, phone tilted over the card).
+    var hint: String?
     /// Analyzer-specific values for the debug overlay.
     var details: String = ""
 }

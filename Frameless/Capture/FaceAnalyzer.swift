@@ -23,6 +23,8 @@ nonisolated enum FaceTuning {
     static let minCaptureQuality: Double = 0.3
     /// Flip the sign of dx if the physical test shows left/right inverted.
     static let mirrorFrontX = false
+    /// Spoken when the face is framed but turned away from the phone.
+    static let notFacingHint = "Turn your face to the phone."
 }
 
 // MARK: - Analyzer
@@ -69,14 +71,13 @@ nonisolated final class FaceAnalyzer: FrameAnalyzer, @unchecked Sendable {
         let dx = clampUnit(-offsetX / T.positionRange) * (T.mirrorFrontX ? -1 : 1)
         let dy = clampUnit(offsetY / T.positionRange)
         let distance = clampUnit((Double(box.width) - T.targetWidth) / T.sizeRange)
-        let ready = abs(dx) < T.alignedTolerance
-            && abs(dy) < T.alignedTolerance
-            && abs(distance) < T.alignedTolerance
-            && abs(yaw) < T.maxYawDegrees
-            && quality >= T.minCaptureQuality
+        let aligned = abs(dx) < T.alignedTolerance && abs(dy) < T.alignedTolerance && abs(distance) < T.alignedTolerance
+        let facing = abs(yaw) < T.maxYawDegrees
 
-        result.position = Position(dx: dx, dy: dy, distance: distance, ready: ready)
+        result.position = Position(dx: dx, dy: dy, distance: distance,
+                                   ready: aligned && facing && quality >= T.minCaptureQuality)
         result.targetBox = topLeftBox
+        result.hint = aligned && !facing ? T.notFacingHint : nil
         result.details = String(format: "quality %.2f  yaw %+.0f°", quality, yaw)
         return result
     }
