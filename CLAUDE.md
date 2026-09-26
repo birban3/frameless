@@ -7,3 +7,14 @@ App iOS (SwiftUI, iOS 17, nessuna dipendenza esterna) che guida utenti ciechi a 
 - Non committare modifiche a project.pbxproj dovute solo a Team/Bundle ID personali.
 - Dopo ogni modifica compila con xcodebuild e correggi gli errori.
 - Frasi pronunciate brevi e non visive. Fotocamera e Vision a ~15 fps.
+- Cartelle: App (flusso, schermate, Strings), Capture (fotocamera, Vision, raddrizzamento carta), Guidance (vibrazione, voce),
+  Identity (MRZ, conferma sì/no, salvataggio sul telefono), QualityCheck (controllo con Claude), lab (strumenti fuori dall'app).
+- Voce, vibrazione e fotocamera mai da dentro un `Task`: usa `MainQueue` / `MainTicker` (App/MainQueue.swift). Mai dati personali nei log.
+
+## Sessioni in cloud (Claude Code sul web)
+- Parti dal branch `capture` (main resta indietro fino al prossimo checkpoint), non da main.
+- L'ambiente cloud è Linux, senza Xcode né simulatore: non si può compilare né provare l'app. Scrivi codice che compili
+  con Swift 6 strict e iOS 17 (isolamento di default MainActor), e scrivi nel riepilogo cosa va provato sull'iPhone.
+- Lavora su un branch tuo e pushalo: A lo scarica, compila e prova in Xcode, poi lo unisce a `capture`.
+- I file nuovi dentro `Frameless/` entrano nel target da soli (cartella sincronizzata): non toccare project.pbxproj per aggiungerli.
+- `Secrets.plist` non c'è nel repo (è ignorato): non crearla e non chiedere la chiave; senza chiave l'app usa le regole locali.
