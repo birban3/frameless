@@ -15,6 +15,8 @@ nonisolated enum CaptureTuning {
     static let noTargetSpeakAfter: Double = 2
     /// Min seconds between two "no target" hints.
     static let noTargetSpeakInterval: Double = 3
+    /// No spoken hint before this many seconds into a step, so the step intro isn't cut off.
+    static let stepIntroGrace: Double = 4
     /// Min seconds between "no target" log lines.
     static let noTargetLogInterval: Double = 1
 
@@ -55,6 +57,7 @@ final class CaptureController {
     @ObservationIgnored private var noTargetSince: TimeInterval?
     @ObservationIgnored private var stoppedForNoTarget = false
     @ObservationIgnored private var lastNoTargetHint: TimeInterval = -.infinity
+    @ObservationIgnored private var stepStartedAt: TimeInterval = 0
 
     /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the captured photo.
     func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode) -> Void) {
@@ -64,6 +67,7 @@ final class CaptureController {
         self.guidance = guidance
         self.onPhoto = onPhoto
         resetTracking()
+        stepStartedAt = ProcessInfo.processInfo.systemUptime
 
         // Document analysis comes in Milestone 3; until then the step only has the preview.
         let analyzer: (any FrameAnalyzer)? = mode == .selfie ? faceAnalyzer : nil
@@ -145,6 +149,7 @@ final class CaptureController {
             guidance?.stop()
         }
         if elapsed >= CaptureTuning.noTargetSpeakAfter,
+           now - stepStartedAt >= CaptureTuning.stepIntroGrace,
            now - lastNoTargetHint >= CaptureTuning.noTargetSpeakInterval,
            let mode {
             lastNoTargetHint = now
