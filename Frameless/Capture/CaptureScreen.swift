@@ -5,7 +5,8 @@ import UIKit
 struct CaptureScreen: View {
     let mode: CaptureMode
     let capture: CaptureController
-    let onCancel: () -> Void
+    /// Restarts the whole check from the selfie.
+    let onStartOver: () -> Void
 
     @AppStorage(DebugSettings.overlayKey) private var showOverlay = true
 
@@ -37,8 +38,9 @@ struct CaptureScreen: View {
 
     private var topBar: some View {
         HStack {
-            Button("Cancel", action: onCancel)
+            Button("Start over", action: onStartOver)
                 .buttonStyle(.bordered)
+                .accessibilityHint("Restarts the identity check from the selfie.")
             Spacer()
             Button(showOverlay ? "Hide debug" : "Debug") { showOverlay.toggle() }
                 .font(.footnote)

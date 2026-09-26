@@ -11,10 +11,14 @@ nonisolated enum FaceTuning {
     static let targetCenter = CGPoint(x: 0.5, y: 0.45)
     /// Target face width, as a fraction of the frame width.
     static let targetWidth: Double = 0.45
+    // B's voice gives one axis at a time (distance → left/right → up/down) and moves on only when
+    // the current axis is inside its dead zone (GuidanceTuning.deadZone = 0.1). With range 0.3 that
+    // zone was ±3% of the frame, unreachable by hand: the voice only ever said closer/farther.
+    // With 0.5 it's ±5% of the frame; `ready` (tolerance 0.12) becomes ±6%.
     /// Centre offset that maps to ±1 on dx / dy.
-    static let positionRange: Double = 0.3
+    static let positionRange: Double = 0.5
     /// Width difference that maps to ±1 on distance.
-    static let sizeRange: Double = 0.3
+    static let sizeRange: Double = 0.5
     /// |dx|, |dy|, |distance| must all be below this for `ready`.
     static let alignedTolerance: Double = 0.12
     /// Max head turn left/right, in degrees, for `ready`.

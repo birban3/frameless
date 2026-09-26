@@ -11,10 +11,11 @@ nonisolated enum DocumentTuning {
     static let targetCenter = CGPoint(x: 0.5, y: 0.5)
     /// Target card width (its long side) as a fraction of the frame width.
     static let targetWidth: Double = 0.65
+    // Same reasoning as FaceTuning: ±5% dead zone in B's voice, ±6% for `ready`.
     /// Centre offset that maps to ±1 on dx / dy.
-    static let positionRange: Double = 0.3
+    static let positionRange: Double = 0.5
     /// Width difference that maps to ±1 on distance.
-    static let sizeRange: Double = 0.3
+    static let sizeRange: Double = 0.5
     /// |dx|, |dy|, |distance| must all be below this for `ready`.
     static let alignedTolerance: Double = 0.12
     /// Max relative length difference between opposite sides: above it the phone isn't parallel to the card.

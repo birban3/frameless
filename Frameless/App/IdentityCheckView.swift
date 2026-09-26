@@ -23,6 +23,13 @@ struct IdentityCheckView: View {
         }
     }
 
+    /// Clears the photos and restarts the check from the selfie, from any step.
+    private func startOver() {
+        let wasSelfie = flow.state == .selfie
+        flow.start()
+        if wasSelfie { enter(.selfie) }   // state didn't change, so onChange won't restart the step
+    }
+
     private func enter(_ state: FlowState) {
         switch state {
         case .intro, .done:
@@ -64,7 +71,7 @@ struct IdentityCheckView: View {
     }
 
     private func captureScreen(_ mode: CaptureMode) -> some View {
-        CaptureScreen(mode: mode, capture: capture, onCancel: flow.restart)
+        CaptureScreen(mode: mode, capture: capture, onStartOver: startOver)
     }
 
     private var doneScreen: some View {
@@ -78,12 +85,13 @@ struct IdentityCheckView: View {
                 thumbnail(flow.documentImage, label: "ID card")
             }
             Spacer()
-            Button(action: flow.restart) {
+            Button(action: startOver) {
                 Text("Restart")
                     .font(.title.bold())
                     .frame(maxWidth: .infinity, minHeight: 120)
             }
             .buttonStyle(.borderedProminent)
+            .accessibilityHint("Starts the identity check again from the selfie.")
         }
         .padding()
     }
