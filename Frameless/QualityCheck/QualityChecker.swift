@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 
 /// A verdict and where it came from.
 nonisolated struct CheckResult: Sendable {
@@ -154,20 +156,28 @@ nonisolated final class QualityChecker: Sendable {
     }
 
     /// Longest side ≤ `imageMaxSide`, JPEG. The selfie is mirrored, like a mirror, so Claude's
-    /// left/right match the app's directions (see `QualityPrompt`).
+    /// left/right match the app's directions (see `QualityPrompt`). CoreGraphics + ImageIO only:
+    /// UIKit drawing off the main thread forced syncs to main. Photos are video frames, already upright.
     private static func jpeg(_ image: UIImage, mirrored: Bool) -> Data? {
-        let scale = min(1, QualityTuning.imageMaxSide / max(image.size.width, image.size.height))
-        let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let resized = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            if mirrored {
-                context.cgContext.translateBy(x: size.width, y: 0)
-                context.cgContext.scaleBy(x: -1, y: 1)
-            }
-            image.draw(in: CGRect(origin: .zero, size: size))
+        guard let source = image.cgImage else { return nil }
+        let scale = min(1, QualityTuning.imageMaxSide / CGFloat(max(source.width, source.height)))
+        let width = max(1, Int((CGFloat(source.width) * scale).rounded()))
+        let height = max(1, Int((CGFloat(source.height) * scale).rounded()))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        if mirrored {
+            context.translateBy(x: CGFloat(width), y: 0)
+            context.scaleBy(x: -1, y: 1)
         }
-        return resized.jpegData(compressionQuality: QualityTuning.jpegQuality)
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let resized = context.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, resized,
+                                   [kCGImageDestinationLossyCompressionQuality: QualityTuning.jpegQuality] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
     /// In testing, `action` sometimes came back empty or with JSON leftovers after the sentence

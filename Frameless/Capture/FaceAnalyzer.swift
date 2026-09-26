@@ -43,8 +43,10 @@ nonisolated enum FaceTuning {
     static let maxTiltFromUprightDegrees: Double = 20
     /// Phone rotation speed (rad/s): above it the hand is moving and the photo would blur.
     static let maxRotationRate: Double = 0.8
-    /// Min `faceCaptureQuality` (0…1). (0.25 blocked 71% of in-place frames.)
-    static let minCaptureQuality: Double = 0.2
+    /// Min `faceCaptureQuality` (0…1): only rejects really bad frames. Apple defines the score for comparing
+    /// frames of the same person, not as an absolute bar (0.2 still blocked 100% of in-place frames);
+    /// Claude checks blur, light and eyes after the photo.
+    static let minCaptureQuality: Double = 0.1
     /// Mean luma of the face (0…255) below this: too dark.
     static let darkFaceLuma: Double = 70
 

@@ -14,7 +14,7 @@ struct CaptureScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            CameraPreview(session: capture.camera.session)
+            CameraPreview(session: capture.camera.session, refresh: capture.previewRefresh)
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
             if showOverlay {

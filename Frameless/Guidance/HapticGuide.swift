@@ -56,7 +56,9 @@ protocol FlowGuidance: AnyObject {
     /// Secondi da quando la voce ha smesso di parlare (0 mentre parla).
     var secondsSinceLastSpeech: TimeInterval { get }
     /// `category` finisce nel log `[Voice]` al posto del testo (mai dati personali).
-    func speak(_ text: String, priority: SpeechPriority, category: String)
+    /// false = saltata perché la voce è occupata da qualcosa di più importante.
+    @discardableResult
+    func speak(_ text: String, priority: SpeechPriority, category: String) -> Bool
     /// Colpetto leggero durante un'attesa ("sto ancora lavorando").
     func waitingTick()
 }
@@ -69,7 +71,8 @@ extension GuidanceEngine: FlowGuidance {
 
     var secondsSinceLastSpeech: TimeInterval { coach.secondsSinceLastSpeech }
 
-    func speak(_ text: String, priority: SpeechPriority, category: String) {
+    @discardableResult
+    func speak(_ text: String, priority: SpeechPriority, category: String) -> Bool {
         coach.say(text, priority: priority, category: category)
     }
 

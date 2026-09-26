@@ -24,8 +24,10 @@ nonisolated enum CaptureTuning {
     static let noTargetSpeakAfter: Double = 2
     /// Min seconds between two "no target" hints.
     static let noTargetSpeakInterval: Double = 3
-    /// No spoken hint before this many seconds into a step, so the step intro isn't cut off.
-    static let stepIntroGrace: Double = 4
+    /// No spoken hint in the first moment of a step. (Hints can't cut the intro anyway: it's important.)
+    static let stepIntroGrace: Double = 1
+    /// A hint skipped because the voice was busy is retried this often, not after its full interval.
+    static let speechRetryInterval: Double = 0.5
     /// Never leave the user alone: after this many seconds of silence (and not ready), say why.
     static let silenceLimit: Double = 5
 
@@ -89,6 +91,8 @@ final class CaptureController {
     /// Photos taken this step, and the last verdict (for the overlay).
     private(set) var attempts = 0
     private(set) var lastVerdict: String = ""
+    /// Bumped on every camera (re)start, so the preview re-applies its rotation.
+    private(set) var previewRefresh = 0
 
     let camera = CameraManager()
     private let motion = MotionMonitor()
@@ -118,6 +122,8 @@ final class CaptureController {
     @ObservationIgnored private var currentHint: CaptureHint?
     @ObservationIgnored private var hintSince: TimeInterval?
     @ObservationIgnored private var lastHintSpoken: TimeInterval = -.infinity
+    /// Last time a hint or "no target" phrase was tried and skipped (voice busy).
+    @ObservationIgnored private var lastSpeechAttempt: TimeInterval = -.infinity
     /// Fallback for guidance that can't say how long it has been silent.
     @ObservationIgnored private var lastSaidAt: TimeInterval = 0
     @ObservationIgnored private var lastHelpAt: TimeInterval = 0
@@ -267,10 +273,11 @@ final class CaptureController {
         let timing = CaptureTuning.hintTiming(hint)
         guard now - (hintSince ?? now) >= timing.after,
               now - stepStartedAt >= CaptureTuning.stepIntroGrace,
-              now - lastHintSpoken >= timing.every
+              now - lastHintSpoken >= timing.every,
+              now - lastSpeechAttempt >= CaptureTuning.speechRetryInterval
         else { return }
-        lastHintSpoken = now
-        say(hint.text, .hint, "hint.\(hint)")
+        // Only a phrase actually said starts the "every" interval; a skipped one is retried soon.
+        if say(hint.text, .hint, "hint.\(hint)") { lastHintSpoken = now } else { lastSpeechAttempt = now }
     }
 
     /// No face / document in frame: no update(); stop the vibration after a moment,
@@ -290,9 +297,13 @@ final class CaptureController {
         if let mode {
             if elapsed >= CaptureTuning.noTargetSpeakAfter,
                now - stepStartedAt >= CaptureTuning.stepIntroGrace,
-               now - lastNoTargetHint >= CaptureTuning.noTargetSpeakInterval {
-                lastNoTargetHint = now
-                say(CaptureTuning.noTargetHint(for: mode), .hint, "hint.noTarget")
+               now - lastNoTargetHint >= CaptureTuning.noTargetSpeakInterval,
+               now - lastSpeechAttempt >= CaptureTuning.speechRetryInterval {
+                if say(CaptureTuning.noTargetHint(for: mode), .hint, "hint.noTarget") {
+                    lastNoTargetHint = now
+                } else {
+                    lastSpeechAttempt = now
+                }
             }
             breakSilenceIfNeeded(now: now, reason: CaptureTuning.noTargetHint(for: mode), category: "hint.noTarget")
             askForHelpIfStuck(now: now)
@@ -314,13 +325,18 @@ final class CaptureController {
     // MARK: - Speech
 
     /// `category` goes to the `[Voice]` log instead of the text (never personal data).
-    private func say(_ text: String, _ priority: SpeechPriority, _ category: String) {
-        lastSaidAt = Self.now()
+    /// false = skipped because the voice is busy with something more important.
+    @discardableResult
+    private func say(_ text: String, _ priority: SpeechPriority, _ category: String) -> Bool {
+        let said: Bool
         if let guidance = guidance as? FlowGuidance {
-            guidance.speak(text, priority: priority, category: category)
+            said = guidance.speak(text, priority: priority, category: category)
         } else {
             guidance?.speak(text)
+            said = true
         }
+        if said { lastSaidAt = Self.now() }
+        return said
     }
 
     private func secondsSinceLastSpeech(now: TimeInterval) -> TimeInterval {
@@ -506,6 +522,7 @@ final class CaptureController {
     // MARK: - Status
 
     private func statusChanged(_ newStatus: CameraStatus) {
+        if newStatus == .running { previewRefresh += 1 }
         guard newStatus != status else { return }
         status = newStatus
         print("[Capture] camera \(newStatus)")

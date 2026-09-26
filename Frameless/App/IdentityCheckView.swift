@@ -17,10 +17,11 @@ struct IdentityCheckView: View {
     @ViewBuilder private var content: some View {
         switch flow.state {
         case .intro: introScreen
-        case .selfie: captureScreen(.selfie, title: ScreenText.selfieTitle)
-        case .cardFirstSide: captureScreen(.document, title: ScreenText.documentTitle)
-        case .cardSecondSide: captureScreen(.document, title: ScreenText.cardSecondSideTitle)
         case .done: doneScreen
+        // One branch for every capture step, so SwiftUI keeps the same screen (and camera preview layer):
+        // a new preview layer per step came up black, with the camera still running behind it.
+        case .selfie, .cardFirstSide, .cardSecondSide:
+            CaptureScreen(mode: flow.state.captureMode ?? .selfie, title: captureTitle, capture: capture, onStartOver: startOver)
         }
     }
 
@@ -69,8 +70,12 @@ struct IdentityCheckView: View {
         .padding()
     }
 
-    private func captureScreen(_ mode: CaptureMode, title: String) -> some View {
-        CaptureScreen(mode: mode, title: title, capture: capture, onStartOver: startOver)
+    private var captureTitle: String {
+        switch flow.state {
+        case .cardFirstSide: ScreenText.documentTitle
+        case .cardSecondSide: ScreenText.cardSecondSideTitle
+        default: ScreenText.selfieTitle
+        }
     }
 
     private var doneScreen: some View {

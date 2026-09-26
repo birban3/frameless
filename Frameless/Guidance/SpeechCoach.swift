@@ -208,6 +208,8 @@ final class SpeechCoach {
     }
 
     private static func log(_ what: String, _ category: String, _ priority: SpeechPriority) {
+        // Directions are retried every frame while the voice is busy: logging each skip would flood the console.
+        if what == "skipped" && priority == .direction { return }
         print("[Voice] \(what): \(category) (\(priority))")
     }
 
