@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frameless — Technical Overview</title>
+<style>
+  @font-face { font-family: "Inter"; src: url(fonts/inter.woff2) format("woff2"); font-weight: 100 900; }
+  @font-face { font-family: "InterSym"; src: url(fonts/inter-sym.woff2) format("woff2"); font-weight: 400 700; }
+  @font-face { font-family: "JBMono"; src: url(fonts/jbmono.woff2) format("woff2"); font-weight: 500; }
+
+  @page { size: A4; margin: 0; }
+  :root {
+    --ink: #0f1115;
+    --body: #2a2d34;
+    --muted: #6b7079;
+    --rule: #d9dbe0;
+    --accent: #1d4ed8;
+    --accent-soft: #eef2ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #fff; }
+  body {
+    width: 210mm; height: 297mm;
+    padding: 10mm 14mm 0 14mm;
+    font-family: "Inter", "InterSym", sans-serif;
+    font-feature-settings: "cv11";
+    color: var(--body);
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  #sheet { width: 100%; }
+
+  /* Header */
+  .kicker {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-family: "JBMono", monospace; font-size: 6.6pt; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--muted);
+    padding-bottom: 2.2mm; border-bottom: 0.6pt solid var(--ink);
+  }
+  .kicker b { color: var(--accent); font-weight: 500; }
+  .title-row { display: flex; align-items: baseline; gap: 4mm; margin-top: 3mm; }
+  h1 { font-size: 21pt; font-weight: 800; letter-spacing: -0.03em; color: var(--ink); line-height: 1; }
+  .lead { font-size: 8.4pt; line-height: 1.38; color: var(--ink); font-weight: 500; }
+  .lead em { font-style: normal; color: var(--accent); font-weight: 600; }
+
+  /* Pipeline */
+  .pipe { display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.4mm; margin: 3.4mm 0 3.6mm; }
+  .step {
+    position: relative; background: var(--accent-soft); border-radius: 1.6mm;
+    padding: 1.9mm 2.2mm 2mm;
+  }
+  .step:not(:last-child)::after {
+    content: ""; position: absolute; right: -1.4mm; top: 50%; width: 1.4mm; height: 0.6pt;
+    background: var(--accent); transform: translateY(-50%);
+  }
+  .step .n { font-family: "JBMono", monospace; font-size: 6pt; color: var(--accent); letter-spacing: .06em; }
+  .step .h { font-size: 7.6pt; font-weight: 700; color: var(--ink); margin: .3mm 0 .5mm; letter-spacing: .01em; }
+  .step .d { font-size: 6.4pt; line-height: 1.3; color: var(--body); }
+  .step.cloud { background: var(--accent); }
+  .step.cloud .n, .step.cloud .h, .step.cloud .d { color: #fff; }
+
+  /* Body */
+  .cols { column-count: 2; column-gap: 6mm; font-size: 7.45pt; line-height: 1.37; text-align: left; hyphens: auto; }
+  .cols p { margin-bottom: 1.5mm; break-inside: auto; }
+  .cols .hd {
+    display: inline; font-size: 7.45pt; font-weight: 700; color: var(--ink);
+  }
+  .cols .hd::after { content: " "; }
+  .cols .hd .k { color: var(--accent); font-family: "JBMono", monospace; font-weight: 500; font-size: 6.6pt; margin-right: 1mm; }
+  code { font-family: "JBMono", monospace; font-size: 6.7pt; color: var(--ink); background: #f1f2f4; padding: 0 .6mm; border-radius: .6mm; }
+  b { color: var(--ink); font-weight: 600; }
+  i { font-style: italic; }
+
+  /* Footer numbers */
+  .nums {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 0; margin-top: 2.4mm;
+    border-top: 0.6pt solid var(--ink); padding-top: 2mm;
+  }
+  .num { padding-right: 2mm; }
+  .num .v { font-size: 10.5pt; font-weight: 800; color: var(--ink); letter-spacing: -0.02em; line-height: 1.05; }
+  .num .l { font-size: 5.9pt; color: var(--muted); line-height: 1.25; margin-top: .4mm; }
+</style>
+</head>
+<body>
+<div id="sheet">
+  <div class="kicker"><span><b>BAINSA Hackathon 2026</b> · Technical overview</span><span>iOS 17 · SwiftUI · Swift 6 · Vision · Core Haptics · Claude API</span></div>
+
+  <div class="title-row"><h1>Frameless</h1></div>
+  <p class="lead" style="margin-top:1.6mm">A native iPhone app that lets blind and low-vision people complete a remote identity check on their own — a selfie and both sides of the Italian ID card — guided only by <em>vibration and a few spoken words</em>, with every photo <em>verified by Claude</em>.</p>
+
+  <div class="pipe">
+    <div class="step"><div class="n">01</div><div class="h">Capture</div><div class="d">AVFoundation, 15 fps, auto-shutter</div></div>
+    <div class="step"><div class="n">02</div><div class="h">Perceive</div><div class="d">Vision + Core Motion, on-device</div></div>
+    <div class="step"><div class="n">03</div><div class="h">Guide</div><div class="d">Haptics: how close<br>Voice: which way</div></div>
+    <div class="step cloud"><div class="n">04</div><div class="h">Verify</div><div class="d">Claude Opus 5, JSON-schema verdict</div></div>
+    <div class="step"><div class="n">05</div><div class="h">Read</div><div class="d">MRZ OCR, ICAO 9303 check digits</div></div>
+    <div class="step"><div class="n">06</div><div class="h">Confirm</div><div class="d">Spoken yes/no, data stays on the phone</div></div>
+  </div>
+
+  <div class="cols">
+    <p><strong class="hd"><span class="k">01–02</span>On-device perception.</strong>Each frame is analysed by Apple Vision off the main thread and reduced to one contract, <code>Position(dx,&nbsp;dy, distance,&nbsp;ready)</code>, always expressed as how to move the <i>phone</i>. Selfie: face box, capture quality, head pose, luminance, Core Motion tilt and shake. ID card: document segmentation with an ID-1-ratio rectangle fallback, perspective, motion, glare inside the card quad, and side detection (MRZ = back, portrait = front). After 0.5 s of stable <code>ready</code> the live video frame itself becomes the photo: zero shutter lag, zoom and focus tuned from the lens optics.</p>
+    <p><strong class="hd"><span class="k">03</span>Two-channel guidance.</strong>Vibration says <i>how close</i>: a Geiger-style Core Haptics engine (intensity 0.2→1.0, pulses 500→80 ms) on EMA-filtered input, rate-limited under the 32 msg/s haptic-server cap; a double hit marks lock-on. Voice says <i>which way</i>: one axis at a time, only if the error persists 1.5 s, never in visual words. A priority arbiter never cuts a verdict, pauses guidance while the app speaks, breaks any silence over 5 s and hands speech to VoiceOver when it is on.</p>
+    <p><strong class="hd"><span class="k">04</span>Claude as quality gate.</strong>Every photo goes to Claude Opus 5 with a structured-output JSON schema mirroring the app’s verdict type: pass/fail, one of 18 problem codes and a ≤20-word physical fix read aloud; screen or print recaptures are flagged. After 15 s without progress, a live frame asks Claude what is in the way. Timeout, refusal or no network fall back to on-device rules (Laplacian blur, exposure, glare): the flow never blocks. The model was chosen with a harness replaying the production request: Opus 2.6–3.8 s with every verdict right, faster models gave wrong directions.</p>
+    <p><strong class="hd"><span class="k">05</span>Reading the card.</strong>The card quad is flattened to ID-1 proportions and turned upright from OCR line direction. A TD1 parser scores up to 27 OCR candidate combinations against the four 7-3-1 check digits, repairing O/0, I/1, S/5 swaps. Fallback: MRZ 4/4 → Claude reads both sides → partial MRZ → manual review.</p>
+    <p><strong class="hd"><span class="k">06</span>Confirmation &amp; privacy.</strong>Details are read aloud and confirmed by a yes/no recognised strictly on-device, or with large buttons. Images leave the phone only to reach Claude; identity data stays local (complete file protection, no backups); logs hold no personal data.</p>
+    <p><strong class="hd"><span class="k">ENG</span>Engineering.</strong>Swift 6 strict concurrency, ~5.3k lines. One camera session spans the whole check (rear camera pre-warmed); generation counters drop stale frames and verdicts; speech, haptics and camera run via GCD on the main queue, avoiding a voice-engine thread block that Swift Tasks caused on iOS 26.</p>
+  </div>
+
+  <div class="nums">
+    <div class="num"><div class="v">15 fps</div><div class="l">on-device analysis, camera to guidance</div></div>
+    <div class="num"><div class="v">0.5 s</div><div class="l">stable alignment fires the auto-shutter</div></div>
+    <div class="num"><div class="v">18</div><div class="l">failure codes, each with a spoken fix</div></div>
+    <div class="num"><div class="v">4 / 4</div><div class="l">MRZ check digits for a verified read</div></div>
+    <div class="num"><div class="v">8 s</div><div class="l">max wait for Claude, then on-device rules</div></div>
+    <div class="num"><div class="v">0</div><div class="l">third-party dependencies</div></div>
+  </div>
+</div>
+</body>
+</html>
