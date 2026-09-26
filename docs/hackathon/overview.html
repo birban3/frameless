@@ -23,8 +23,8 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: #fff; color: var(--ink); }
-  body { font-family: var(--sans); font-size: 8.8pt; line-height: 1.36; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .page { width: 210mm; height: 297mm; padding: 14mm 16mm 12mm 16mm; position: relative; overflow: hidden; break-after: page; display: flex; flex-direction: column; }
+  body { font-family: var(--sans); font-size: 8.6pt; line-height: 1.33; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page { width: 210mm; height: 297mm; padding: 14mm 16mm 11mm 16mm; position: relative; overflow: hidden; break-after: page; display: flex; flex-direction: column; }
   .page:last-child { break-after: auto; }
 
   /* Running header / footer */
@@ -42,7 +42,7 @@
   /* Sections */
   .cols { column-count: 2; column-gap: 7mm; column-fill: balance; margin-top: 4.5mm; }
   .cols.top { margin-top: 0; }
-  section { margin: 0 0 3.2mm; }
+  section { margin: 0 0 2.6mm; }
   h2 { font-size: 10pt; margin: 0 0 1.2mm; font-weight: 700; letter-spacing: -.008em; line-height: 1.2; break-after: avoid; }
   h2 .num { color: var(--accent); font-family: var(--mono); font-weight: 500; font-size: 8.4pt; margin-right: 1.4mm; }
   p { margin: 0; hyphens: manual; }
@@ -72,7 +72,7 @@
   .split li { margin: 0 0 .3mm; }
 
   /* Flow strip (page 2) */
-  .flow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2mm; margin: 4.5mm 0 4.2mm; }
+  .flow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2mm; margin: 3.6mm 0 3.4mm; }
   .step { background: var(--band); border-top: 1.5px solid var(--accent); padding: 1.8mm 2.4mm 1.6mm; font-size: 7.2pt; line-height: 1.32; }
   .step .n { font-family: var(--mono); font-size: 6.4pt; color: var(--accent); letter-spacing: .05em; margin-bottom: .8mm; }
   .step p { margin: 0 0 .7mm; }
@@ -81,7 +81,7 @@
   .step .do i { font-style: italic; }
 
   /* Closing statement (page 2) */
-  .closing { margin-top: 3mm; padding: 3mm 4mm; border-left: 2.2px solid var(--accent); background: var(--band); font-size: 10.6pt; line-height: 1.36; font-weight: 600; letter-spacing: -.005em; break-inside: avoid; }
+  .closing { margin-top: 2mm; padding: 2.6mm 4mm; border-left: 2.2px solid var(--accent); background: var(--band); font-size: 10.2pt; line-height: 1.36; font-weight: 600; letter-spacing: -.005em; break-inside: avoid; }
   .closing span { color: var(--accent); }
 
   /* Sources */
@@ -165,6 +165,7 @@
 
   <div class="end">
     <div><b>Team</b> Giacomo Saletti · Nicola De Lisa · Gabriel de Freitas Schafer · Giorgio Longo</div>
+    <div><b>Code</b> github.com/birban3/frameless</div>
     <div>Page 1 of 2</div>
   </div>
 </div>
@@ -179,18 +180,16 @@
   <div class="flow">
     <div class="step"><div class="n">STEP 1 · SELFIE</div>
       <p class="say">“Step 1 of 3: your selfie. Hold the phone at eye level, in front of your face.”</p>
-      <p class="do">Pulses speed up as the face centres · “Move up.” · “Hold still.” · <i>click</i></p>
-      <p class="say">“Photo taken. Checking it, one moment.” … “Photo accepted.”</p></div>
+      <p class="do">Pulses speed up as the face centres · “Move up.” · “Hold still.” · <i>click</i> · “Photo accepted.”</p></div>
     <div class="step"><div class="n">STEP 2 · ID CARD, BOTH SIDES</div>
       <p class="say">“Take your ID card and place it on a table. Then hold the phone flat above it.”</p>
-      <p class="do">“Lower the phone.” · “Glare on the card. Tilt it slightly.” · <i>click</i> · “Now turn the card over.”</p>
-      <p class="say">If rejected: “A corner of the card is cut off. Raise the phone a little. Let's try again.”</p></div>
+      <p class="do">“Lower the phone.” · “Glare on the card. Tilt it slightly.” · <i>click</i> · “Now turn the card over.”</p></div>
     <div class="step"><div class="n">STEP 3 · YOUR DETAILS</div>
-      <p class="say">“Reading the card, one moment.” … “Bianca Rossi, born 30 December 1964, female, Italian, document C, A, 0, … valid until 30 December 2032. Is this correct? Say yes or no.”</p>
+      <p class="say">“Reading the card, one moment.” … “Bianca Rossi, born 30 December 1964, Italian, valid until 30 December 2032. Is this correct? Say yes or no.”</p>
       <p class="do">“Yes.” → “Identity check complete. Your details are saved on this phone only.”</p></div>
   </div>
 
-  <div class="cols">
+  <div class="cols top">
 
     <section>
       <h2><span class="num">5</span>What we built</h2>
@@ -207,6 +206,8 @@
         <li><b>Works with the tools people already use:</b> with VoiceOver on, Frameless speaks through it, so there is never a second voice.</li>
         <li><b>Drop-in, not a replacement.</b> It makes the capture step accessible; the provider keeps its own identity, liveness and fraud checks.</li>
       </ul>
+      <p><span class="lead">What the demo shows.</span> Screen off: a selfie, then an ID card with a finger over it. Claude rejects it and says the fix, the retake passes,
+      the card is read aloud and confirmed with a spoken “yes”. The hardest step of a verification flow, done without looking.</p>
     </section>
 
     <section>
@@ -232,14 +233,23 @@
       <p>The primary value is independence: helping a blind or low-vision user complete a verification flow without needing another person to position the camera.</p>
       <p>For organizations, the same improvement could reduce failed attempts, retakes, requests for assistance and onboarding friction. We do not claim these effects are already
       proven; they are the outcomes we would measure in a pilot.</p>
+      <p><span class="lead">Scope.</span> About 1 million Italian adults have severe visual limitations, about 30 million people in Europe are blind or partially sighted, and 2.2 billion
+      people worldwide have a vision impairment.<sup>6</sup> Every one of them meets a camera check to open an account, file a claim or prove their age; the same guidance also helps
+      anyone with a shaky hand, a glossy card or a dim room.</p>
     </section>
 
   </div>
 
   <div class="closing">Frameless does not replace identity verification. <span>It makes a visual verification task accessible without requiring sight.</span></div>
 
+  <div class="sources">
+    <p><b>6</b> Ministero della Salute, Relazione al Parlamento L. 284/97, rate applied to ISTAT, Indicatori demografici 2025 (our arithmetic); European Blind Union estimate; WHO, <i>World report on vision</i> (2019)</p>
+    <p><b>Code</b> github.com/birban3/frameless — Swift sources, prompts and JSON schemas (QualityCheck/), model benchmark (lab/modelbench)</p>
+  </div>
+
   <div class="end">
     <div><b>Team</b> Giacomo Saletti · Nicola De Lisa · Gabriel de Freitas Schafer · Giorgio Longo</div>
+    <div><b>Code</b> github.com/birban3/frameless</div>
     <div>Page 2 of 2</div>
   </div>
 </div>
