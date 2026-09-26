@@ -30,7 +30,7 @@ nonisolated enum DocumentTuning {
     /// Smallest card accepted: long side as a fraction of the frame width.
     static let minWidth: Double = 0.2
     /// Spoken when centred and at the right distance but the phone is tilted.
-    static let notFlatHint = "Hold the phone flat."
+    static let notFlatHint = Spoken.holdFlat
 }
 
 // MARK: - Analyzer

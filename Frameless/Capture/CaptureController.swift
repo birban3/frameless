@@ -27,8 +27,8 @@ nonisolated enum CaptureTuning {
     /// Short, non-visual hint spoken when the target is missing.
     static func noTargetHint(for mode: CaptureMode) -> String {
         switch mode {
-        case .selfie: "No face. Move the phone slowly"
-        case .document: "No card. Move the phone slowly"
+        case .selfie: Spoken.noFace
+        case .document: Spoken.noCard
         }
     }
 }
@@ -221,7 +221,7 @@ final class CaptureController {
         status = newStatus
         print("[Capture] camera \(newStatus)")
         if newStatus == .denied {
-            guidance?.speak("Camera access is off. Turn it on in Settings.")
+            guidance?.speak(Spoken.cameraOff)
         }
     }
 

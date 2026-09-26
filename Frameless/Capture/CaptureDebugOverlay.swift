@@ -65,7 +65,7 @@ struct CaptureDebugPanel: View {
             } else {
                 Text("waiting for frames… (\(String(describing: capture.status)))")
             }
-            Button("Capture now") { capture.captureNow() }
+            Button(ScreenText.captureNow) { capture.captureNow() }
                 .buttonStyle(.bordered)
                 .tint(.white)
         }

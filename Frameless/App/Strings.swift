@@ -1,0 +1,107 @@
+import Foundation
+
+// Every phrase the app speaks and every piece of text on screen, in English, in one place.
+
+// MARK: - Spoken
+
+/// Everything said out loud. Short and non-visual.
+nonisolated enum Spoken {
+    /// Language of the synthesized voice and of VoiceOver announcements.
+    static let language = "en-US"
+
+    // Steps
+    static let selfieIntro = "Selfie. Hold the phone in front of your face."
+    static let documentIntro = "Now your ID card. Lay it flat and hold the phone above it."
+    static let finished = "Both photos are taken."
+
+    // Capture hints
+    static let noFace = "No face. Move the phone slowly."
+    static let noCard = "No card. Move the phone slowly."
+    static let turnFace = "Turn your face to the phone."
+    static let holdFlat = "Hold the phone flat."
+    static let cameraOff = "Camera access is off. Turn it on in Settings."
+}
+
+/// The phrases the guidance voice picks from on its own (see `SpeechCoach`).
+enum Phrase: CaseIterable {
+    case closer, farther
+    case moveLeft, moveRight
+    case moveUp, moveDown
+    case holdStill
+    case done
+
+    var text: String {
+        switch self {
+        case .closer: "Closer."
+        case .farther: "Farther."
+        case .moveLeft: "Move left."
+        case .moveRight: "Move right."
+        case .moveUp: "Move up."
+        case .moveDown: "Move down."
+        case .holdStill: "Hold still."
+        case .done: "Done."
+        }
+    }
+}
+
+// MARK: - On screen
+
+nonisolated enum ScreenText {
+    // Intro
+    static let appName = "Frameless"
+    static let tagline = "Selfie and ID photo, guided by vibration and voice."
+    static let start = "Start identity check"
+    static let startHint = "Takes a selfie, then a photo of your ID card."
+
+    // Capture
+    static let selfieTitle = "Selfie"
+    static let documentTitle = "ID card"
+    static let startOver = "Start over"
+    static let startOverHint = "Restarts the identity check from the selfie."
+    static let cameraOff = "Camera access is off."
+    static let openSettings = "Open Settings"
+    static let noCamera = "No camera on this device."
+    static let cameraPaused = "Camera paused."
+    static func cameraError(_ message: String) -> String { "Camera error: \(message)" }
+
+    // Done
+    static let allDone = "All done"
+    static let restart = "Restart"
+    static let restartHint = "Starts the identity check again from the selfie."
+    static func photoLabel(_ name: String, missing: Bool) -> String { missing ? "\(name) photo missing" : "\(name) photo" }
+
+    // Debug
+    static let debug = "Debug"
+    static let hideDebug = "Hide debug"
+    static let close = "Done"
+    static let captureSection = "Capture"
+    static let captureOverlay = "Capture overlay"
+    static let captureNow = "Capture now"
+    static let guidanceSection = "Guidance"
+    static let guidanceDebug = "Guidance debug"
+
+    // Guidance debug screen
+    static let guidanceTitle = "Guidance"
+    static let sliderX = "dx, horizontal"
+    static let sliderY = "dy, vertical"
+    static let sliderDistance = "distance"
+    static let readyToggle = "Ready, all aligned"
+    static let voiceToggle = "Guidance voice"
+    static let startButton = "Start"
+    static let stopButton = "Stop"
+    static let lockOnButton = "Lock-on"
+    static let testVoiceButton = "Test voice"
+    static let simulateButton = "Simulate approach"
+    static let simulateHint = "Brings the values to zero in 6 seconds, then locks on."
+    static let intensity = "intensity"
+    static let sharpness = "sharpness"
+    static let pulseEvery = "pulse every"
+    static let instruction = "phrase"
+    static let spoken = "spoken"
+    static let locked = "LOCKED"
+    static let paused = "paused, no data"
+    static let running = "running"
+    static let stopped = "stopped"
+    static let simulating = "simulating"
+    static let noHaptics = "no vibration on this device"
+}

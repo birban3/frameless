@@ -9,9 +9,9 @@ enum FlowState {
     var announcement: String? {
         switch self {
         case .intro: nil
-        case .selfie: "Selfie. Hold the phone in front of your face."
-        case .document: "Now your ID card. Lay it flat and hold the phone above it."
-        case .done: "Both photos are taken."
+        case .selfie: Spoken.selfieIntro
+        case .document: Spoken.documentIntro
+        case .done: Spoken.finished
         }
     }
 }

@@ -33,7 +33,7 @@ nonisolated enum FaceTuning {
     /// Flip the sign of dx if the physical test shows left/right inverted.
     static let mirrorFrontX = false
     /// Spoken when the face is framed but turned away from the phone.
-    static let notFacingHint = "Turn your face to the phone."
+    static let notFacingHint = Spoken.turnFace
 }
 
 // MARK: - Analyzer

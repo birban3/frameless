@@ -52,20 +52,20 @@ struct IdentityCheckView: View {
         VStack(spacing: 24) {
             debugButton
             Spacer()
-            Text("Frameless")
+            Text(ScreenText.appName)
                 .font(.largeTitle.bold())
                 .accessibilityAddTraits(.isHeader)
-            Text("Selfie and ID photo, guided by vibration and voice.")
+            Text(ScreenText.tagline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             Spacer()
             Button(action: flow.start) {
-                Text("Start identity check")
+                Text(ScreenText.start)
                     .font(.title.bold())
                     .frame(maxWidth: .infinity, minHeight: 200)
             }
             .buttonStyle(.borderedProminent)
-            .accessibilityHint("Takes a selfie, then a photo of your ID card.")
+            .accessibilityHint(ScreenText.startHint)
         }
         .padding()
     }
@@ -77,21 +77,21 @@ struct IdentityCheckView: View {
     private var doneScreen: some View {
         VStack(spacing: 24) {
             debugButton
-            Text("All done")
+            Text(ScreenText.allDone)
                 .font(.largeTitle.bold())
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 16) {
-                thumbnail(flow.selfieImage, label: "Selfie")
-                thumbnail(flow.documentImage, label: "ID card")
+                thumbnail(flow.selfieImage, label: ScreenText.selfieTitle)
+                thumbnail(flow.documentImage, label: ScreenText.documentTitle)
             }
             Spacer()
             Button(action: startOver) {
-                Text("Restart")
+                Text(ScreenText.restart)
                     .font(.title.bold())
                     .frame(maxWidth: .infinity, minHeight: 120)
             }
             .buttonStyle(.borderedProminent)
-            .accessibilityHint("Starts the identity check again from the selfie.")
+            .accessibilityHint(ScreenText.restartHint)
         }
         .padding()
     }
@@ -101,7 +101,7 @@ struct IdentityCheckView: View {
     private var debugButton: some View {
         HStack {
             Spacer()
-            Button("Debug") { showDebugMenu = true }
+            Button(ScreenText.debug) { showDebugMenu = true }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -123,7 +123,7 @@ struct IdentityCheckView: View {
             Text(label).font(.caption)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(image == nil ? "\(label) photo missing" : "\(label) photo")
+        .accessibilityLabel(ScreenText.photoLabel(label, missing: image == nil))
     }
 
 }

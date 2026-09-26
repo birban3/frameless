@@ -27,7 +27,7 @@ struct CaptureScreen: View {
                 if showOverlay {
                     CaptureDebugPanel(capture: capture)
                 }
-                Text(mode == .selfie ? "Selfie" : "ID card")
+                Text(mode == .selfie ? ScreenText.selfieTitle : ScreenText.documentTitle)
                     .font(.title2.bold())
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
@@ -38,11 +38,11 @@ struct CaptureScreen: View {
 
     private var topBar: some View {
         HStack {
-            Button("Start over", action: onStartOver)
+            Button(ScreenText.startOver, action: onStartOver)
                 .buttonStyle(.bordered)
-                .accessibilityHint("Restarts the identity check from the selfie.")
+                .accessibilityHint(ScreenText.startOverHint)
             Spacer()
-            Button(showOverlay ? "Hide debug" : "Debug") { showOverlay.toggle() }
+            Button(showOverlay ? ScreenText.hideDebug : ScreenText.debug) { showOverlay.toggle() }
                 .font(.footnote)
                 .buttonStyle(.bordered)
         }
@@ -53,8 +53,8 @@ struct CaptureScreen: View {
         switch capture.status {
         case .denied:
             VStack(spacing: 8) {
-                Text("Camera access is off.")
-                Button("Open Settings") {
+                Text(ScreenText.cameraOff)
+                Button(ScreenText.openSettings) {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
@@ -63,11 +63,11 @@ struct CaptureScreen: View {
             }
             .foregroundStyle(.white)
         case .unavailable:
-            Text("No camera on this device.").foregroundStyle(.white)
+            Text(ScreenText.noCamera).foregroundStyle(.white)
         case .interrupted:
-            Text("Camera paused.").foregroundStyle(.white)
+            Text(ScreenText.cameraPaused).foregroundStyle(.white)
         case .failed(let message):
-            Text("Camera error: \(message)").foregroundStyle(.white)
+            Text(ScreenText.cameraError(message)).foregroundStyle(.white)
         case .idle, .running:
             EmptyView()
         }

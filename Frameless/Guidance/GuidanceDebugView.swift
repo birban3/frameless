@@ -139,21 +139,21 @@ struct GuidanceDebugView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 readout
-                axisSlider("dx, orizzontale", value: $model.dx)
-                axisSlider("dy, verticale", value: $model.dy)
-                axisSlider("distanza", value: $model.distance)
-                Toggle("Ready, tutto allineato", isOn: Binding(
+                axisSlider(ScreenText.sliderX, value: $model.dx)
+                axisSlider(ScreenText.sliderY, value: $model.dy)
+                axisSlider(ScreenText.sliderDistance, value: $model.distance)
+                Toggle(ScreenText.readyToggle, isOn: Binding(
                     get: { model.ready },
                     set: { newValue in
                         model.ready = newValue
                         model.inputChanged()
                     }))
-                Toggle("Voce guida", isOn: $model.voiceOn)
+                Toggle(ScreenText.voiceToggle, isOn: $model.voiceOn)
                 buttons
             }
             .padding()
         }
-        .navigationTitle("Guidance")
+        .navigationTitle(ScreenText.guidanceTitle)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear {
             model.stop()
@@ -169,11 +169,11 @@ struct GuidanceDebugView: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(status).font(.headline)
             Text("e \(fmt(engine.errorAmount))   c \(fmt(engine.closeness))")
-            Text("intensità \(fmt(engine.intensity))")
-            Text("nitidezza \(fmt(engine.sharpness))")
-            Text("impulsi ogni \(Int(engine.pulseInterval * 1000)) ms")
-            Text("frase: \(instruction)")
-            Text("detta: \(spoken)").font(.body)
+            Text("\(ScreenText.intensity) \(fmt(engine.intensity))")
+            Text("\(ScreenText.sharpness) \(fmt(engine.sharpness))")
+            Text("\(ScreenText.pulseEvery) \(Int(engine.pulseInterval * 1000)) ms")
+            Text("\(ScreenText.instruction): \(instruction)")
+            Text("\(ScreenText.spoken): \(spoken)").font(.body)
         }
         .font(.system(.title2, design: .monospaced))
         .accessibilityElement(children: .combine)
@@ -183,14 +183,14 @@ struct GuidanceDebugView: View {
         let engine = model.engine
         var parts: [String] = []
         if engine.isLocked {
-            parts.append("AGGANCIATO")
+            parts.append(ScreenText.locked)
         } else if engine.isStale {
-            parts.append("in pausa, nessun dato")
+            parts.append(ScreenText.paused)
         } else {
-            parts.append(engine.isRunning ? "in funzione" : "fermo")
+            parts.append(engine.isRunning ? ScreenText.running : ScreenText.stopped)
         }
-        if model.isSimulating { parts.append("simulazione") }
-        if !engine.hapticsSupported { parts.append("niente vibrazione su questo dispositivo") }
+        if model.isSimulating { parts.append(ScreenText.simulating) }
+        if !engine.hapticsSupported { parts.append(ScreenText.noHaptics) }
         return parts.joined(separator: " · ")
     }
 
@@ -212,15 +212,15 @@ struct GuidanceDebugView: View {
     private var buttons: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
-                bigButton("Start", systemImage: "play.fill") { model.start() }
-                bigButton("Stop", systemImage: "stop.fill") { model.stop() }
+                bigButton(ScreenText.startButton, systemImage: "play.fill") { model.start() }
+                bigButton(ScreenText.stopButton, systemImage: "stop.fill") { model.stop() }
             }
             HStack(spacing: 12) {
-                bigButton("Lock-on", systemImage: "scope") { model.lockOn() }
-                bigButton("Test voce", systemImage: "speaker.wave.2.fill") { model.testVoice() }
+                bigButton(ScreenText.lockOnButton, systemImage: "scope") { model.lockOn() }
+                bigButton(ScreenText.testVoiceButton, systemImage: "speaker.wave.2.fill") { model.testVoice() }
             }
-            bigButton("Simula avvicinamento", systemImage: "wand.and.stars") { model.simulateApproach() }
-                .accessibilityHint("Porta i valori a zero in 6 secondi, poi aggancia")
+            bigButton(ScreenText.simulateButton, systemImage: "wand.and.stars") { model.simulateApproach() }
+                .accessibilityHint(ScreenText.simulateHint)
         }
     }
 

@@ -116,7 +116,7 @@ final class SpeechCoach {
             // Con VoiceOver attivo parla VoiceOver: niente seconda voce sovrapposta.
             // Le istruzioni si mettono in coda dietro a ciò che VoiceOver sta dicendo.
             let announcement = NSAttributedString(string: message, attributes: [
-                .accessibilitySpeechLanguage: guidanceLanguage.voiceCode,
+                .accessibilitySpeechLanguage: Spoken.language,
                 .accessibilitySpeechQueueAnnouncement: !important,
             ])
             UIAccessibility.post(notification: .announcement, argument: announcement)
@@ -127,7 +127,7 @@ final class SpeechCoach {
             }
             activateAudioSessionIfNeeded()
             let utterance = AVSpeechUtterance(string: message)
-            utterance.voice = AVSpeechSynthesisVoice(language: guidanceLanguage.voiceCode)
+            utterance.voice = AVSpeechSynthesisVoice(language: Spoken.language)
             utterance.rate = SpeechTuning.rate
             synthesizer.speak(utterance)
         }

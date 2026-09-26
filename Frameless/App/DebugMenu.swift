@@ -8,17 +8,17 @@ struct DebugMenu: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Capture") {
-                    Toggle("Capture overlay", isOn: $showCaptureOverlay)
+                Section(ScreenText.captureSection) {
+                    Toggle(ScreenText.captureOverlay, isOn: $showCaptureOverlay)
                 }
-                Section("Guidance") {
-                    NavigationLink("Guidance debug") { GuidanceDebugView() }
+                Section(ScreenText.guidanceSection) {
+                    NavigationLink(ScreenText.guidanceDebug) { GuidanceDebugView() }
                 }
                 // Add NavigationLink here: "Baseline" (C).
             }
-            .navigationTitle("Debug")
+            .navigationTitle(ScreenText.debug)
             .toolbar {
-                Button("Done") { dismiss() }
+                Button(ScreenText.close) { dismiss() }
             }
         }
     }
