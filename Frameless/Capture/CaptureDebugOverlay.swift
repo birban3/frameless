@@ -69,6 +69,11 @@ struct CaptureDebugPanel: View {
             } else {
                 Text("waiting for frames… (\(String(describing: capture.status)))")
             }
+            if capture.isChecking {
+                Text("checking the photo… (try \(capture.attempts))").foregroundStyle(.yellow)
+            } else if !capture.lastVerdict.isEmpty {
+                Text("last check: \(capture.lastVerdict)")
+            }
             if !capture.blockerSummary.isEmpty {
                 Text("step: \(capture.blockerSummary) (\(capture.blockedFrames) frames)")
             }

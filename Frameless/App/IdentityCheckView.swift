@@ -37,8 +37,8 @@ struct IdentityCheckView: View {
             guidance.stop()
         case .selfie, .document:
             let mode: CaptureMode = state == .selfie ? .selfie : .document
-            capture.start(mode: mode, guidance: guidance) { image, mode in
-                flow.didCapture(image, mode: mode)
+            capture.start(mode: mode, guidance: guidance) { image, mode, check in
+                flow.didCapture(image, mode: mode, check: check)
             }
         }
         if let phrase = state.announcement {

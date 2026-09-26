@@ -13,8 +13,44 @@ nonisolated enum Spoken {
     static let selfieIntro = "Step 1 of 3: your selfie. Hold the phone at eye level, in front of your face."
     static let selfieDone = "Great, your selfie is done."
     static let documentIntro = "Step 2 of 3: your ID card. Place the card on a table and hold the phone above it."
-    static let photoAccepted = "Photo accepted."
     static let finished = "Both photos are taken."
+
+    // Photo check
+    static let photoTakenChecking = "Photo taken. Checking it, one moment."
+    static let stillChecking = "Still checking."
+    static let photoAccepted = "Photo accepted."
+    static let offlineCheck = "Offline check."
+    static let tryAgain = "Let's try again."
+    static let movingOn = "Moving on. This photo will need a manual check."
+    // Offline check (local rules)
+    static let photoClear = "The photo is clear."
+    static let tooDark = "It's too dark. Move to a brighter place."
+    static let tooBright = "Too much light. Turn away from the lamp or window."
+    static let blurry = "The photo is blurred. Hold the phone still."
+
+    /// Said when Claude's verdict comes without a phrase.
+    static func verdictFallback(problem: String?, mode: CaptureMode) -> String {
+        switch problem {
+        case nil: photoClear
+        case "no_face": "No face found. Hold the phone in front of your face."
+        case "multiple_faces": "More than one face. Only you should be in front of the phone."
+        case "face_cut_off": "Part of your face is cut off. Move the phone back a little."
+        case "face_too_small": "Your face is too small. Bring the phone closer."
+        case "face_covered": "Something is covering your face. Move your hands and hair away."
+        case "face_turned": faceThePhone
+        case "eyes_closed": "Keep your eyes open."
+        case "no_card": "No card found. Place the card on the table under the phone."
+        case "corners_cut_off": "A corner of the card is cut off. Raise the phone a little."
+        case "card_covered": "Something is covering the card. Move your fingers away."
+        case "glare": glare
+        case "text_unreadable": "The text is not readable. Hold the phone still and flat."
+        case "too_dark": tooDark
+        case "too_bright": tooBright
+        case "blurry": blurry
+        case "possible_recapture": mode == .selfie ? "Use your real face, not a picture." : "Use the real card, not a picture."
+        default: "The photo is not good enough. Let's try again."
+        }
+    }
 
     // Capture hints: selfie
     static let noFace = "No face. Move the phone slowly."

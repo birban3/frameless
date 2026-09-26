@@ -10,8 +10,9 @@ enum FlowState {
         switch self {
         case .intro: nil
         case .selfie: Spoken.selfieIntro
-        case .document: [Spoken.photoAccepted, Spoken.selfieDone, Spoken.documentIntro].joined(separator: " ")
-        case .done: [Spoken.photoAccepted, Spoken.finished].joined(separator: " ")
+        // "Photo accepted." (or the verdict) is said by CaptureController right before.
+        case .document: [Spoken.selfieDone, Spoken.documentIntro].joined(separator: " ")
+        case .done: Spoken.finished
         }
     }
 }
@@ -22,6 +23,9 @@ final class FlowController {
     private(set) var state: FlowState = .intro
     private(set) var selfieImage: UIImage?
     private(set) var documentImage: UIImage?
+    /// Last check of each photo (offline = decided by the local rules).
+    private(set) var selfieCheck: CheckResult?
+    private(set) var documentCheck: CheckResult?
 
     func start() {
         clearPhotos()
@@ -33,21 +37,23 @@ final class FlowController {
         state = .intro
     }
 
-    /// Stores a captured photo and moves to the next step.
-    func didCapture(_ image: UIImage, mode: CaptureMode) {
+    /// Stores a checked photo (accepted, or kept after the last retake) and moves to the next step.
+    func didCapture(_ image: UIImage, mode: CaptureMode, check: CheckResult) {
         switch mode {
-        case .selfie: selfieImage = image
-        case .document: documentImage = image
+        case .selfie:
+            selfieImage = image
+            selfieCheck = check
+        case .document:
+            documentImage = image
+            documentCheck = check
         }
-        onCaptured(image: image, mode: mode)
         state = mode == .selfie ? .document : .done
     }
-
-    /// Hook for QualityCheck (C): called after every capture. Nothing yet.
-    func onCaptured(image: UIImage, mode: CaptureMode) {}
 
     private func clearPhotos() {
         selfieImage = nil
         documentImage = nil
+        selfieCheck = nil
+        documentCheck = nil
     }
 }

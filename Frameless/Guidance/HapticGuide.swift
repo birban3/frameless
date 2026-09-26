@@ -38,6 +38,10 @@ enum GuidanceTuning {
     static let lockOnGap = 0.1             // secondi tra i due colpi
     static let lockOnCooldown = 1.5        // secondi in cui update() viene ignorato dopo lockOn()
 
+    // Attesa (es. controllo della foto con Claude)
+    static let waitTickIntensity = 0.35    // colpetto leggero: "sto lavorando"
+    static let waitTickSharpness = 0.3
+
     // Sicurezza
     static let staleTimeout = 1.0          // secondi senza update() → silenzio (es. volto perso)
     static let tickInterval = 0.02         // secondi, risoluzione del timer degli impulsi
@@ -52,6 +56,8 @@ protocol FlowGuidance: AnyObject {
     /// Secondi da quando la voce ha smesso di parlare (0 mentre parla).
     var secondsSinceLastSpeech: TimeInterval { get }
     func speak(_ text: String, priority: SpeechPriority)
+    /// Colpetto leggero durante un'attesa ("sto ancora lavorando").
+    func waitingTick()
 }
 
 extension GuidanceEngine: FlowGuidance {
@@ -64,6 +70,10 @@ extension GuidanceEngine: FlowGuidance {
 
     func speak(_ text: String, priority: SpeechPriority) {
         coach.say(text, priority: priority)
+    }
+
+    func waitingTick() {
+        playTransients([(time: 0, intensity: GuidanceTuning.waitTickIntensity, sharpness: GuidanceTuning.waitTickSharpness)])
     }
 }
 

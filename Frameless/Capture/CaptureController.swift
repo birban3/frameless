@@ -23,6 +23,15 @@ nonisolated enum CaptureTuning {
     static let stepIntroGrace: Double = 4
     /// Never leave the user alone: after this many seconds of silence (and not ready), say why.
     static let silenceLimit: Double = 5
+
+    // Photo check with Claude
+    /// Photos per step before moving on anyway (the last one is kept and flagged).
+    static let maxAttempts = 3
+    /// While checking: a light haptic tick this often, and "Still checking." after this long.
+    static let waitTickInterval: Double = 1.5
+    static let stillCheckingAfter: Double = 5
+    /// No `ready` for this long since the step started or the last help → ask Claude what's in the way.
+    static let stuckAfter: Double = 15
     /// Min seconds between "no target" log lines.
     static let noTargetLogInterval: Double = 1
 
@@ -61,14 +70,20 @@ final class CaptureController {
     /// This step: frames with the target in place but not ready, and how often each condition blocked.
     private(set) var blockedFrames = 0
     private(set) var blockerCounts: [ReadyBlocker: Int] = [:]
+    /// Waiting for the verdict on the photo just taken.
+    private(set) var isChecking = false
+    /// Photos taken this step, and the last verdict (for the overlay).
+    private(set) var attempts = 0
+    private(set) var lastVerdict: String = ""
 
     let camera = CameraManager()
     private let motion = MotionMonitor()
     private let faceAnalyzer: FaceAnalyzer
     private let documentAnalyzer = DocumentAnalyzer()
+    private let checker = QualityChecker()
 
     @ObservationIgnored private var guidance: (any GuidanceOutput)?
-    @ObservationIgnored private var onPhoto: ((UIImage, CaptureMode) -> Void)?
+    @ObservationIgnored private var onPhoto: ((UIImage, CaptureMode, CheckResult) -> Void)?
     /// Bumped on every start/stop so late frames and photos from a previous step are dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var readySince: TimeInterval?
@@ -84,13 +99,18 @@ final class CaptureController {
     @ObservationIgnored private var lastHintSpoken: TimeInterval = -.infinity
     /// Fallback for guidance that can't say how long it has been silent.
     @ObservationIgnored private var lastSaidAt: TimeInterval = 0
+    @ObservationIgnored private var lastHelpAt: TimeInterval = 0
+    @ObservationIgnored private var isAskingForHelp = false
+    @ObservationIgnored private var waitingFeedback: Task<Void, Never>?
+    @ObservationIgnored private var warmedUp = false
 
     init() {
         faceAnalyzer = FaceAnalyzer(motion: motion)
     }
 
-    /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the captured photo.
-    func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode) -> Void) {
+    /// Starts (or switches to) the camera for `mode`. `onPhoto` gets the photo once it's accepted
+    /// (or kept after the last retake), with its check.
+    func start(mode: CaptureMode, guidance: any GuidanceOutput, onPhoto: @escaping (UIImage, CaptureMode, CheckResult) -> Void) {
         logBlockerStats()
         generation += 1
         let generation = generation
@@ -101,6 +121,13 @@ final class CaptureController {
         resetTracking()
         stepStartedAt = Self.now()
         lastSaidAt = stepStartedAt
+        lastHelpAt = stepStartedAt
+        attempts = 0
+        lastVerdict = ""
+        if !warmedUp {
+            warmedUp = true
+            Task { [checker] in await checker.warmUp() }
+        }
 
         let analyzer: any FrameAnalyzer = mode == .selfie ? faceAnalyzer : documentAnalyzer
         camera.setFrameHandler { @Sendable [weak self] pixelBuffer in
@@ -123,6 +150,7 @@ final class CaptureController {
 
     func stop() {
         logBlockerStats()
+        stopWaitingFeedback()
         generation += 1
         mode = nil
         guidance = nil
@@ -140,14 +168,14 @@ final class CaptureController {
         if status == .running {
             takePhoto()
         } else {
-            onPhoto?(Self.placeholderImage(for: mode), mode)
+            checkPhoto(Self.placeholderImage(for: mode), mode: mode)
         }
     }
 
     // MARK: - Frames (main actor)
 
     private func handle(_ analysis: FrameAnalysis, generation: Int) {
-        guard generation == self.generation, !isTakingPhoto, let guidance, let mode else { return }
+        guard generation == self.generation, !isTakingPhoto, !isChecking, let guidance, let mode else { return }
         let now = Self.now()
         if let lastFrameTime, now > lastFrameTime {
             let instant = 1 / (now - lastFrameTime)
@@ -173,6 +201,7 @@ final class CaptureController {
             // Status with the current reason: the hint, or the direction the voice would give.
             let direction = SpeechCoach.instruction(dx: position.dx, dy: position.dy, distance: position.distance, ready: false)
             breakSilenceIfNeeded(now: now, reason: analysis.hint?.text ?? direction.text(for: mode))
+            askForHelpIfStuck(now: now)
             return
         }
         currentHint = nil
@@ -227,6 +256,7 @@ final class CaptureController {
                 say(CaptureTuning.noTargetHint(for: mode), .hint)
             }
             breakSilenceIfNeeded(now: now, reason: CaptureTuning.noTargetHint(for: mode))
+            askForHelpIfStuck(now: now)
         }
 
         guard now - lastNoTargetLog >= CaptureTuning.noTargetLogInterval else { return }
@@ -312,7 +342,97 @@ final class CaptureController {
             print("[Capture] photo failed, keep guiding")
             return
         }
-        onPhoto?(image, mode)
+        checkPhoto(image, mode: mode)
+    }
+
+    // MARK: - Check with Claude
+
+    /// Every photo goes to Claude (or the local rules offline): accept, or retake up to `maxAttempts`.
+    private func checkPhoto(_ image: UIImage, mode: CaptureMode) {
+        isChecking = true
+        attempts += 1
+        say(Spoken.photoTakenChecking, .important)
+        startWaitingFeedback()
+        let generation = generation
+        Task { [weak self, checker] in
+            let result = await checker.check(image: image, mode: mode, context: .captured)
+            self?.photoChecked(result, image: image, mode: mode, generation: generation)
+        }
+    }
+
+    private func photoChecked(_ result: CheckResult, image: UIImage, mode: CaptureMode, generation: Int) {
+        guard generation == self.generation else { return }   // started over meanwhile
+        stopWaitingFeedback()
+        isChecking = false
+        let verdict = result.verdict
+        lastVerdict = "\(result.offline ? "offline" : "Claude"): \(verdict.ok ? "ok" : verdict.problem ?? "not ok") (try \(attempts))"
+        let prefix = result.offline ? [Spoken.offlineCheck] : []
+
+        if verdict.ok {
+            say((prefix + [Spoken.photoAccepted]).joined(separator: " "), .important)
+            onPhoto?(image, mode, result)
+        } else if attempts < CaptureTuning.maxAttempts {
+            say((prefix + [verdict.action, Spoken.tryAgain]).joined(separator: " "), .important)
+            // Retake: guidance resumes with the next frame.
+            readySince = nil
+            lastHelpAt = Self.now()
+        } else {
+            say((prefix + [verdict.action, Spoken.movingOn]).joined(separator: " "), .important)
+            onPhoto?(image, mode, result)
+        }
+    }
+
+    /// While waiting for the verdict: a light tick every 1.5 s, and "Still checking." once after 5 s.
+    private func startWaitingFeedback() {
+        waitingFeedback?.cancel()
+        waitingFeedback = Task { [weak self] in
+            let started = Self.now()
+            var saidStillChecking = false
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(CaptureTuning.waitTickInterval))
+                guard !Task.isCancelled, let self else { return }
+                (self.guidance as? FlowGuidance)?.waitingTick()
+                if !saidStillChecking, Self.now() - started >= CaptureTuning.stillCheckingAfter {
+                    saidStillChecking = true
+                    self.say(Spoken.stillChecking, .important)
+                }
+            }
+        }
+    }
+
+    private func stopWaitingFeedback() {
+        waitingFeedback?.cancel()
+        waitingFeedback = nil
+    }
+
+    /// No photo for `stuckAfter` seconds: send the current frame to Claude and say what's in the way.
+    /// Guidance goes on meanwhile.
+    private func askForHelpIfStuck(now: TimeInterval) {
+        guard !isAskingForHelp, now - lastHelpAt >= CaptureTuning.stuckAfter, let mode else { return }
+        isAskingForHelp = true
+        lastHelpAt = now
+        let generation = generation
+        camera.captureFrame { [weak self] frame in
+            guard let self else { return }
+            guard let frame, generation == self.generation else {
+                self.isAskingForHelp = false
+                return
+            }
+            Task { [weak self, checker] in
+                let result = await checker.check(image: frame, mode: mode, context: .stuck)
+                self?.helpArrived(result, generation: generation)
+            }
+        }
+    }
+
+    private func helpArrived(_ result: CheckResult, generation: Int) {
+        guard generation == self.generation else { return }
+        isAskingForHelp = false
+        lastHelpAt = Self.now()
+        // A photo was taken meanwhile, or the frame itself was fine: nothing to add.
+        guard !isChecking, !isTakingPhoto, !result.verdict.ok else { return }
+        let prefix = result.offline ? [Spoken.offlineCheck] : []
+        say((prefix + [result.verdict.action]).joined(separator: " "), .important)
     }
 
     private func photoTimedOut(generation: Int) {
@@ -346,6 +466,8 @@ final class CaptureController {
 
     private func resetTracking() {
         isTakingPhoto = false
+        isChecking = false
+        isAskingForHelp = false
         readySince = nil
         noTargetSince = nil
         stoppedForNoTarget = false
