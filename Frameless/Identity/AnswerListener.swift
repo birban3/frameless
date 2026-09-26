@@ -8,7 +8,9 @@ nonisolated enum Answer: Sendable {
     static func find(in text: String) -> Answer? {
         let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
         if !words.isDisjoint(with: ["no", "nope", "wrong", "incorrect", "not"]) { return .no }
-        if !words.isDisjoint(with: ["yes", "yeah", "yep", "yup", "correct", "right", "sure", "okay", "ok"]) { return .yes }
+        if !words.isDisjoint(with: ["yes", "yeah", "yea", "ya", "yah", "yep", "yup", "correct", "right", "sure", "okay", "ok"]) {
+            return .yes
+        }
         return nil
     }
 }
@@ -31,6 +33,16 @@ final class AnswerListener {
     var canListen: Bool {
         guard let recognizer, recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else { return false }
         return SFSpeechRecognizer.authorizationStatus() == .authorized && AVAudioApplication.shared.recordPermission == .granted
+    }
+
+    /// Why `canListen` is false, for the log.
+    var unavailableReason: String {
+        guard let recognizer else { return "no recognizer for \(Spoken.language)" }
+        if !recognizer.supportsOnDeviceRecognition { return "no on-device recognition" }
+        if !recognizer.isAvailable { return "recognizer not available right now" }
+        if SFSpeechRecognizer.authorizationStatus() != .authorized { return "speech recognition not allowed" }
+        if AVAudioApplication.shared.recordPermission != .granted { return "microphone not allowed" }
+        return "available"
     }
 
     /// Asks for speech recognition and microphone access the first time (system alerts). `done(canListen)`.

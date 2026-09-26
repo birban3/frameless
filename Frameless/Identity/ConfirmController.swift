@@ -7,9 +7,14 @@ nonisolated enum ConfirmTuning {
     /// While reading: a tick this often, and "Still reading." once after this long.
     static let waitTickInterval: Double = 1.5
     static let stillReadingAfter: Double = 5
-    /// Listening starts once the voice has been quiet this long (it must not hear itself).
-    static let quietBeforeListening: Double = 0.3
-    static let voiceCheckInterval: Double = 0.2
+    /// Listening starts once the voice has been quiet this long (it must not hear itself). Kept short:
+    /// people answer as soon as the question ends, and a "yes" said before listening starts is lost.
+    static let quietBeforeListening: Double = 0.15
+    static let voiceCheckInterval: Double = 0.1
+    /// Listening that fails this many times (microphone busy, recognizer unavailable) → buttons only.
+    static let maxListenFailures = 2
+    /// VoiceOver focus changes in the first moment of listening come from the screen updating, not from the person.
+    static let ignoreFocusChangesFor: Double = 1
     /// Without voice recognition: remind how to answer after this long.
     static let tapReminderAfter: Double = 8
 }
@@ -40,8 +45,9 @@ final class ConfirmController {
     @ObservationIgnored private var saidStillReading = false
     @ObservationIgnored private var noAnswers = 0
     @ObservationIgnored private var askedAt: TimeInterval = 0
-    /// Listening failed once: buttons only for this run.
-    @ObservationIgnored private var voiceFailed = false
+    /// Listening that couldn't start; at `maxListenFailures`, buttons only for this run.
+    @ObservationIgnored private var listenFailures = 0
+    @ObservationIgnored private var listeningStartedAt: TimeInterval = 0
     @ObservationIgnored private var focusObserver: NSObjectProtocol?
 
     init() {
@@ -82,7 +88,7 @@ final class ConfirmController {
         isExpired = false
         noAnswers = 0
         saidStillReading = false
-        voiceFailed = false
+        listenFailures = 0
         onOutcome = nil
     }
 
@@ -113,7 +119,7 @@ final class ConfirmController {
         ask(Spoken.confirmQuestion(data, expired: isExpired, canListen: canListen))
     }
 
-    private var canListen: Bool { !voiceFailed && listener.canListen }
+    private var canListen: Bool { listenFailures < ConfirmTuning.maxListenFailures && listener.canListen }
 
     /// Says `text`, then listens (or waits for a tap) once the voice is quiet.
     private func ask(_ text: String) {
@@ -126,8 +132,12 @@ final class ConfirmController {
     private func listenWhenQuiet() {
         guard isQuiet else { return }
         voiceWatcher.stop()
-        guard canListen else { return waitForTap() }
+        guard canListen else {
+            print("[Answer] not listening: \(listenFailures >= ConfirmTuning.maxListenFailures ? "failed twice" : listener.unavailableReason)")
+            return waitForTap()
+        }
         phase = .listening
+        listeningStartedAt = Self.now()
         let generation = generation
         listener.listen(for: ConfirmTuning.listenSeconds) { [weak self] outcome in
             guard let self, generation == self.generation else { return }
@@ -148,8 +158,8 @@ final class ConfirmController {
                 ask([Spoken.tapYesOrNo, Spoken.sayYesOrNo].joined(separator: " "))
             }
         case .unavailable:
-            voiceFailed = true
-            ask(Spoken.tapOnlyYesOrNo)
+            listenFailures += 1
+            ask(canListen ? Spoken.sayYesOrNo : Spoken.tapOnlyYesOrNo)
         }
     }
 
@@ -165,7 +175,10 @@ final class ConfirmController {
 
     /// VoiceOver moved: the person is using the buttons, and VoiceOver's own voice must not be heard as an answer.
     private func voiceOverFocusMoved() {
-        guard phase == .listening else { return }
+        guard phase == .listening, UIAccessibility.isVoiceOverRunning,
+              Self.now() - listeningStartedAt >= ConfirmTuning.ignoreFocusChangesFor
+        else { return }
+        print("[Answer] stopped: VoiceOver focus moved (buttons)")
         listener.cancel()
         waitForTap()
     }

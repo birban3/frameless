@@ -26,7 +26,6 @@ nonisolated enum Spoken {
     static let tapOnlyYesOrNo = "Is this correct? Tap Yes or No at the bottom of the screen."
     static let identityComplete = "Identity check complete."
     static let savedOnPhone = "Your details are saved on this phone only."
-    static let doubleCheck = "Please double-check them: the card's code could not confirm them."
     static let detailsNotRead = "The details could not be read. They will need a manual check."
 
     static func expired(_ date: CalendarDate) -> String {
@@ -50,12 +49,11 @@ nonisolated enum Spoken {
         [data.givenNames, data.surname].filter { !$0.isEmpty }.map { $0.capitalized }.joined(separator: " ")
     }
 
-    /// Before confirming: expiry warning, every field, a warning if not checked, the question.
+    /// Before confirming: expiry warning, every field, the question.
     static func confirmQuestion(_ data: IdentityData, expired: Bool, canListen: Bool) -> String {
         var parts: [String] = []
         if expired, let expiry = data.expiryDate { parts.append(Spoken.expired(expiry)) }
         parts.append(allDetails(data))
-        if !data.verified { parts.append(doubleCheck) }
         parts.append(canListen ? sayYesOrNo : tapOnlyYesOrNo)
         return parts.joined(separator: " ")
     }
@@ -63,8 +61,7 @@ nonisolated enum Spoken {
     /// "Read again" on the final screen.
     static func readAgain(_ data: IdentityData?, expired: Bool) -> String {
         guard let data else { return detailsNotRead }
-        return ([allDetails(data)] + (expired ? ["This card has expired."] : []) + (data.verified ? [] : [doubleCheck]))
-            .joined(separator: " ")
+        return ([allDetails(data)] + (expired ? ["This card has expired."] : [])).joined(separator: " ")
     }
 
     /// Final screen: only that it's finished (the details were read once, before confirming).
@@ -233,7 +230,6 @@ nonisolated enum ScreenText {
     static let expiryDate = "Valid until"
     static let expired = "Expired"
     static let verified = "Read from the card's code: all checks passed."
-    static let notVerified = "Not confirmed by the card's code: please double-check."
 
     // Done
     static let resultTitle = "Identity check complete"

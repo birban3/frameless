@@ -29,12 +29,12 @@ struct ConfirmScreen: View {
                         .padding(.top, 40)
                 }
             }
-            if confirm.phase == .listening {
-                Label(ScreenText.listening, systemImage: "mic.fill")
-                    .font(.headline)
-                    .foregroundStyle(.red)
-                    .accessibilityHidden(true)   // VoiceOver's focus would stop the listening
-            }
+            // Always laid out, only shown while listening: a layout change could move VoiceOver's focus.
+            Label(ScreenText.listening, systemImage: "mic.fill")
+                .font(.headline)
+                .foregroundStyle(.red)
+                .opacity(confirm.phase == .listening ? 1 : 0)
+                .accessibilityHidden(true)
             HStack(spacing: 12) {
                 Button { confirm.answer(.no) } label: {
                     Text(ScreenText.no)
@@ -73,9 +73,11 @@ struct IdentityFields: View {
             row(ScreenText.documentNumber, data.documentNumber, spoken: Spoken.spelled(data.documentNumber))
             row(ScreenText.expiryDate, ScreenText.date(data.expiryDate) + (expired ? " · \(ScreenText.expired)" : ""),
                 spoken: data.expiryDate.map { Spoken.spoken($0) + (expired ? ", \(ScreenText.expired)" : "") })
-            Text(data.verified ? ScreenText.verified : ScreenText.notVerified)
-                .font(.footnote)
-                .foregroundStyle(data.verified ? Color.secondary : Color.orange)
+            if data.verified {
+                Text(ScreenText.verified)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

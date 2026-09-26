@@ -59,8 +59,13 @@ final class SpeechCoach {
     private let synthesizer = AVSpeechSynthesizer()
     /// Scelta una volta sola: la selezione della voce (AXCoreUtilities) chiamata da dentro un Task
     /// dà "unsafeForcedSync called from Swift Concurrent context" su iOS 26.
-    @ObservationIgnored private let voice = AVSpeechSynthesisVoice(language: Spoken.language)
+    @ObservationIgnored private let voice = SpeechCoach.bestVoice()
+    /// Carica la voce all'avvio senza suonare nulla, così la prima frase non aspetta.
+    @ObservationIgnored private let preloader = AVSpeechSynthesizer()
     @ObservationIgnored private let delegate = SynthesizerDelegate()
+    /// Con VoiceOver: l'ultimo annuncio inviato, per sapere quando ha finito davvero.
+    @ObservationIgnored private var lastAnnouncement = ""
+    @ObservationIgnored private var announcementObserver: NSObjectProtocol?
     @ObservationIgnored private var candidate: Phrase?
     @ObservationIgnored private var candidateSince: TimeInterval = 0
     @ObservationIgnored private var lastSpokenPhrase: Phrase?
@@ -77,6 +82,51 @@ final class SpeechCoach {
     init() {
         synthesizer.delegate = delegate
         delegate.onDone = { [weak self] in self?.utteranceEnded() }
+        Self.preload(voice, with: preloader)
+        // VoiceOver dice quando ha finito un annuncio: niente stima, si ascolta subito dopo.
+        announcementObserver = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.announcementDidFinishNotification, object: nil, queue: .main) { [weak self] note in
+            let finished = note.userInfo?[UIAccessibility.announcementStringValueUserInfoKey] as? String
+            MainActor.assumeIsolated { self?.announcementFinished(finished) }
+        }
+    }
+
+    // MARK: - Voce
+
+    /// La migliore voce inglese installata: Premium (neurale) > Enhanced > quella di sistema.
+    /// Premium ed Enhanced si scaricano gratis in Impostazioni › Accessibilità › Contenuto letto › Voci:
+    /// tutto resta sul telefono, quindi nessun ritardo in più.
+    private static func bestVoice() -> AVSpeechSynthesisVoice? {
+        let preferred = ["Ava", "Zoe", "Evan", "Samantha"]   // a parità di qualità
+        func rank(_ voice: AVSpeechSynthesisVoice) -> Int {
+            preferred.firstIndex { voice.name.hasPrefix($0) }.map { preferred.count - $0 } ?? 0
+        }
+        let best = AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language == Spoken.language && $0.quality != .default }
+            .filter { !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice) }
+            .max { ($0.quality.rawValue, rank($0)) < ($1.quality.rawValue, rank($1)) }
+        let voice = best ?? AVSpeechSynthesisVoice(language: Spoken.language)
+        let quality = switch voice?.quality {
+        case .premium: "premium"
+        case .enhanced: "enhanced"
+        default: "default: download a Premium voice in Settings › Accessibility › Spoken Content › Voices"
+        }
+        print("[Voice] \(voice?.name ?? "system") (\(quality))")
+        return voice
+    }
+
+    /// Scrive una frase in un buffer (non si sente): la voce è già caricata quando serve.
+    nonisolated private static func preload(_ voice: AVSpeechSynthesisVoice?, with synthesizer: AVSpeechSynthesizer) {
+        let utterance = AVSpeechUtterance(string: "Ready.")
+        utterance.voice = voice
+        synthesizer.write(utterance) { _ in }
+    }
+
+    private func announcementFinished(_ text: String?) {
+        guard UIAccessibility.isVoiceOverRunning, let text, text == lastAnnouncement else { return }
+        let now = Self.now()
+        voiceOverBusyUntil = min(voiceOverBusyUntil, now)
+        lastActivityAt = now
     }
 
     /// Secondi da quando la voce ha smesso di parlare (0 mentre parla).
@@ -159,6 +209,7 @@ final class SpeechCoach {
                 .accessibilitySpeechQueueAnnouncement: queue,
             ])
             UIAccessibility.post(notification: .announcement, argument: announcement)
+            lastAnnouncement = message
             let duration = Double(message.count) * SpeechTuning.voiceOverSecondsPerCharacter
             voiceOverBusyUntil = (queue && busy ? voiceOverBusyUntil : now) + duration
             voiceOverPriority = busy ? max(voiceOverPriority, priority) : priority
