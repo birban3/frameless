@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frameless — Technical Overview</title>
+<style>
+  @font-face { font-family: "Inter"; font-weight: 400; src: url("fonts/inter-400.woff2") format("woff2"); }
+  @font-face { font-family: "Inter"; font-weight: 600; src: url("fonts/inter-600.woff2") format("woff2"); }
+  @font-face { font-family: "Inter"; font-weight: 700; src: url("fonts/inter-700.woff2") format("woff2"); }
+  @font-face { font-family: "IBM Plex Mono"; font-weight: 400; src: url("fonts/plexmono-400.woff2") format("woff2"); }
+  @font-face { font-family: "IBM Plex Mono"; font-weight: 500; src: url("fonts/plexmono-500.woff2") format("woff2"); }
+
+  @page { size: A4; margin: 0; }
+  :root {
+    --ink: #111418;
+    --muted: #5b6470;
+    --rule: #d9dde3;
+    --accent: #0f5bd6;
+    --accent-soft: #e8effc;
+    --band: #f4f6f9;
+    --mono: "IBM Plex Mono", "DejaVu Sans Mono", "Liberation Mono", monospace;
+    --sans: "Inter", "Liberation Sans", "FreeSans", "DejaVu Sans", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; color: var(--ink); }
+  body { font-family: var(--sans); font-size: 8pt; line-height: 1.24; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page { width: 210mm; height: 297mm; padding: 11mm 13mm 0 13mm; position: relative; overflow: hidden; }
+
+  /* Header */
+  .kicker { display: flex; justify-content: space-between; align-items: baseline; font-size: 6.6pt; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+  .kicker b { color: var(--accent); font-weight: 700; }
+  h1 { margin: 1.6mm 0 0; font-size: 13.4pt; line-height: 1.14; letter-spacing: -.012em; font-weight: 700; }
+  h1 span { color: var(--accent); }
+  .abstract { margin: 1.5mm 0 0; font-size: 7.9pt; line-height: 1.32; color: #2a313a; }
+  .abstract b { font-weight: 600; color: var(--ink); }
+
+  /* Pipeline strip */
+  .pipeline { margin: 1.8mm 0 1.8mm; display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.5mm; }
+  .stage { position: relative; background: var(--band); border-top: 1.5px solid var(--accent); padding: 1.3mm 1.6mm 1.3mm; }
+  .stage::after { content: "›"; position: absolute; right: -1.45mm; top: 45%; transform: translateY(-50%); color: #9aa3ad; font-size: 9.5pt; line-height: 1; }
+  .stage:last-child::after { content: none; }
+  .stage .n { font-family: var(--mono); font-size: 6pt; color: var(--accent); letter-spacing: .04em; }
+  .stage .t { font-weight: 700; font-size: 7.2pt; margin-top: .2mm; }
+  .stage .d { font-size: 6.1pt; line-height: 1.25; color: var(--muted); margin-top: .5mm; }
+  .stage .d code { font-family: var(--mono); font-size: 5.9pt; color: var(--ink); }
+
+  /* Body */
+  .cols { column-count: 2; column-gap: 5mm; column-fill: balance; }
+  section { margin: 0 0 1.5mm; }
+  h2 { break-after: avoid; }
+  h2 { font-size: 8.3pt; margin: 0 0 .5mm; font-weight: 700; letter-spacing: -.005em; }
+  h2 .num { color: var(--accent); font-family: var(--mono); font-weight: 500; font-size: 7.2pt; margin-right: 1.1mm; }
+  p { margin: 0; hyphens: manual; }
+  code { font-family: var(--mono); font-size: 7.3pt; background: var(--accent-soft); padding: 0 .22em; border-radius: 2px; color: #0b3f96; }
+  .k { font-weight: 600; }
+
+  /* Closing rule of the half page */
+  .end { margin-top: .6mm; padding-top: 1.3mm; white-space: nowrap; border-top: 1px solid var(--rule); display: flex; justify-content: space-between; gap: 6mm; font-size: 6.5pt; color: var(--muted); }
+  .end b { color: var(--ink); font-weight: 600; }
+  .half-mark { position: absolute; left: 0; right: 0; top: 148.5mm; height: 0; border-top: 1px dashed #f00; opacity: 0; } /* debug only */
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="kicker">
+    <div><b>Frameless</b> · Technical overview</div>
+    <div>BAINSA Accessibility Hackathon 2026 · Track 1 · When the Interface Goes Silent</div>
+  </div>
+
+  <h1>An eyes-free identity check: <span>vibration says how close, a few words say which way</span>, Claude judges the shot.</h1>
+
+  <p class="abstract">
+    <b>Frameless</b> is an iOS app (SwiftUI, iOS 17+, Swift 6.2, zero dependencies) that guides a blind or low-vision person through a selfie and both sides of their
+    ID card, verifies each photo with Claude, then reads and confirms the details by voice.
+  </p>
+
+  <div class="pipeline">
+    <div class="stage"><div class="n">01</div><div class="t">Camera</div><div class="d"><code>15 fps</code>; the analysed frame <i>is</i> the photo.</div></div>
+    <div class="stage"><div class="n">02</div><div class="t">Perception</div><div class="d">Apple Vision + CoreMotion, all on-device.</div></div>
+    <div class="stage"><div class="n">03</div><div class="t">Position</div><div class="d">dx, dy, dist, ready in [−1, 1]: how to move the phone.</div></div>
+    <div class="stage"><div class="n">04</div><div class="t">Guidance</div><div class="d">Haptics = how close, voice = which way; auto-shutter.</div></div>
+    <div class="stage"><div class="n">05</div><div class="t">Verdict</div><div class="d">Claude JSON verdict ≤ 8 s: accept, or retake with a fix.</div></div>
+    <div class="stage"><div class="n">06</div><div class="t">Identity</div><div class="d">MRZ → Claude fallback → on-device yes/no → encrypted store.</div></div>
+  </div>
+
+  <div class="cols">
+
+    <section>
+      <h2><span class="num">1</span>Perception: two subjects, one number</h2>
+      <p>Frames never touch the main thread. Selfie: Vision face rectangles + capture quality; card: document segmentation plus a fast OCR pass every 8 frames that tells front from back (<code>&lt;&lt;&lt;</code> = MRZ); CoreMotion adds tilt and shake. <span class="k">ready</span> is gated physically: yaw/roll ≤ 20°, pitch ≤ 15°, tilt ≤ 20°; card inside a 5 % margin at 50–85 % of frame width, skew ≤ 18 %, motion ≤ 2.2 %, glare ≤ 2 %, as rolling averages.</p>
+    </section>
+
+    <section>
+      <h2><span class="num">2</span>Guidance: haptics for magnitude, voice for direction</h2>
+      <p>A looping continuous haptic follows closeness <code>c = 1 − max(|dx|,|dy|,|dist|)</code> (EMA α 0.3, dead zone 0.1): intensity 0.2→1.0 plus Geiger taps from 500 ms to 80 ms apart; lock-on is a double tap, all under the haptic server's 32 msg/s cap. The voice names only the dominant axis (distance → horizontal → vertical) once it has persisted 1.5 s, under a priority ladder <i>direction &lt; hint &lt; important</i>. Never more than 5 s of silence; after 15 s stuck, a live frame goes to Claude, which names the single blocker. With VoiceOver on, phrases go through its announcements: never two voices.</p>
+    </section>
+
+    <section>
+      <h2><span class="num">3</span>Verification: Claude as the eyes after the shutter</h2>
+      <p>Every photo (JPEG ≤ 1024 px) goes to the Claude Messages API (<code>claude-opus-5</code>, low effort, structured output, 8 s timeout). The schema forces <code>ok</code>, one of 18 problem codes, an <code>action</code> ≤ 20 words in non-visual language, and a recapture signal (screen or paper). Timeout, refusal or no network → on-device rules (Laplacian sharpness, brightness, glare); after three attempts the photo is kept and flagged. Bench (<code>lab/modelbench</code>): Opus 5 in 2.6–3.8 s, all 7 verdicts right; Sonnet 5 and Haiku 4.5 mixed up directions.</p>
+    </section>
+
+    <section>
+      <h2><span class="num">4</span>Reading and confirming the card</h2>
+      <p>The card is cut along its quad (<code>CIPerspectiveCorrection</code>), flattened and turned upright from the OCR line direction. The TD1 MRZ (ICAO 9303) is validated with its four check digits; OCR confusions (O/0, I/1, S/5) are repaired and 3 candidates per line give 27 combinations. Claude reads front + back only if a check fails. Details are read once, digits spelled out; yes/no is recognised on-device (<code>SFSpeechRecognizer</code>) or tapped; a VoiceOver focus change cancels listening, so its voice is never an answer.</p>
+    </section>
+
+    <section>
+      <h2><span class="num">5</span>Privacy and engineering</h2>
+      <p>Data and photos stay in Application Support with complete file protection, excluded from backups; audio never leaves the phone; logs never carry personal data. Swift 6.2 concurrency, MainActor by default, <code>Sendable</code> contracts, generation counters that drop stale frames and verdicts; voice, haptics and camera run from GCD main-queue hops, not Swift Tasks (they trip <code>AXCoreUtilities</code> on iOS 26). Plus a live debug overlay and a CLI model benchmark.</p>
+    </section>
+
+  </div>
+
+  <div class="end">
+    <div><b>Team</b> Giacomo Saletti · Nicola De Lisa · Gabriel de Freitas Schafer · Giorgio Longo</div>
+    <div><b>Build</b> iOS 17+ · Swift 6.2 · ≈ 5.3 k lines · 0 dependencies · Claude Messages API</div>
+  </div>
+
+  <div class="half-mark"></div>
+</div>
+</body>
+</html>
