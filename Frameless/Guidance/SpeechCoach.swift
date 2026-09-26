@@ -25,6 +25,10 @@ enum SpeechTuning {
     static let repeatSamePhraseAfter = 3.0   // s: ripete la stessa istruzione solo dopo…
     static let holdStillAfter = 0.3          // s allineato prima di dire "hold still" (una volta sola)
     static let rate = AVSpeechUtteranceDefaultSpeechRate
+    /// Voce scelta: Zoe "ottimizzata" (Enhanced), poi Zoe Premium. Si scaricano in Impostazioni › Accessibilità ›
+    /// Contenuto letto › Voci › Inglese. Se non ci sono: la migliore installata, poi quella di sistema.
+    static let preferredVoices = ["com.apple.voice.enhanced.en-US.Zoe", "com.apple.voice.premium.en-US.Zoe"]
+    static let preferredVoiceName = "Zoe"
     /// Con VoiceOver non sappiamo quando finisce di parlare: stima della durata di una frase.
     static let voiceOverSecondsPerCharacter = 0.07
 }
@@ -93,26 +97,32 @@ final class SpeechCoach {
 
     // MARK: - Voce
 
-    /// La migliore voce inglese installata: Premium (neurale) > Enhanced > quella di sistema.
-    /// Premium ed Enhanced si scaricano gratis in Impostazioni › Accessibilità › Contenuto letto › Voci:
-    /// tutto resta sul telefono, quindi nessun ritardo in più.
+    /// Zoe (vedi `SpeechTuning.preferredVoices`), cercata per identificativo e poi per nome; altrimenti la migliore
+    /// voce inglese installata (Premium > Enhanced), altrimenti quella di sistema. Tutto sul telefono: nessun ritardo.
     private static func bestVoice() -> AVSpeechSynthesisVoice? {
-        let preferred = ["Ava", "Zoe", "Evan", "Samantha"]   // a parità di qualità
-        func rank(_ voice: AVSpeechSynthesisVoice) -> Int {
-            preferred.firstIndex { voice.name.hasPrefix($0) }.map { preferred.count - $0 } ?? 0
+        let installed = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language == Spoken.language && !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice)
         }
-        let best = AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language == Spoken.language && $0.quality != .default }
-            .filter { !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice) }
-            .max { ($0.quality.rawValue, rank($0)) < ($1.quality.rawValue, rank($1)) }
-        let voice = best ?? AVSpeechSynthesisVoice(language: Spoken.language)
-        let quality = switch voice?.quality {
+        let good = installed.filter { $0.quality != .default }
+        print("[Voice] \(Spoken.language) enhanced/premium installed: "
+              + (good.isEmpty ? "none" : good.map { "\($0.name) (\(label($0.quality)))" }.joined(separator: ", ")))
+        let voice = SpeechTuning.preferredVoices.lazy.compactMap { AVSpeechSynthesisVoice(identifier: $0) }.first
+            ?? good.filter { $0.name.hasPrefix(SpeechTuning.preferredVoiceName) }.min { $0.quality.rawValue < $1.quality.rawValue }
+            ?? good.max { $0.quality.rawValue < $1.quality.rawValue }
+            ?? AVSpeechSynthesisVoice(language: Spoken.language)
+        print("[Voice] using \(voice?.name ?? "system") (\(voice.map { label($0.quality) } ?? "?"), \(voice?.identifier ?? "-"))")
+        if UIAccessibility.isVoiceOverRunning {
+            print("[Voice] VoiceOver is on: phrases are read by VoiceOver, with VoiceOver's own voice")
+        }
+        return voice
+    }
+
+    private static func label(_ quality: AVSpeechSynthesisVoiceQuality) -> String {
+        switch quality {
         case .premium: "premium"
         case .enhanced: "enhanced"
-        default: "default: download a Premium voice in Settings › Accessibility › Spoken Content › Voices"
+        default: "default"
         }
-        print("[Voice] \(voice?.name ?? "system") (\(quality))")
-        return voice
     }
 
     /// Scrive una frase in un buffer (non si sente): la voce è già caricata quando serve.
