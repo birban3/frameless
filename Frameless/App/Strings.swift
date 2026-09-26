@@ -33,17 +33,21 @@ nonisolated enum Spoken {
         "This card expired in \(monthName(date.month)) \(date.year)."
     }
 
-    /// Every field, in the order shown on screen. Said once, before asking for confirmation (and on "Read again").
+    /// Every detail, values only, like a sentence: "Bianca Rossi, born 30 December 1964, female, Italian,
+    /// document C, A, 0, …, valid until 30 December 2032." Said once, before confirming (and on "Read again").
     static func allDetails(_ data: IdentityData) -> String {
-        var parts: [String] = []
-        if !data.surname.isEmpty { parts.append("Surname: \(data.surname.capitalized).") }
-        if !data.givenNames.isEmpty { parts.append("Name: \(data.givenNames.capitalized).") }
-        if let birth = data.birthDate { parts.append("Date of birth: \(spoken(birth)).") }
-        parts.append("Sex: \(sexName(data.sex)).")
-        if !data.nationality.isEmpty { parts.append("Nationality: \(nationalityName(data.nationality)).") }
-        parts.append("Document number: \(spelled(data.documentNumber)).")
-        if let expiry = data.expiryDate { parts.append("Valid until: \(spoken(expiry)).") }
-        return parts.joined(separator: " ")
+        var parts = [fullName(data)]
+        if let birth = data.birthDate { parts.append("born \(spoken(birth))") }
+        if !data.sex.isEmpty { parts.append(sexName(data.sex)) }
+        if !data.nationality.isEmpty { parts.append(nationalityName(data.nationality)) }
+        parts.append("document \(spelled(data.documentNumber))")
+        if let expiry = data.expiryDate { parts.append("valid until \(spoken(expiry))") }
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ") + "."
+    }
+
+    /// "Anna Maria Eriksson".
+    static func fullName(_ data: IdentityData) -> String {
+        [data.givenNames, data.surname].filter { !$0.isEmpty }.map { $0.capitalized }.joined(separator: " ")
     }
 
     /// Before confirming: expiry warning, every field, a warning if not checked, the question.
