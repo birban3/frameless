@@ -10,4 +10,4 @@ Start with an issue describing the user problem, expected behavior and a reprodu
 - Keep personal signing settings and local secrets out of commits.
 - Discuss changes to `Frameless/Contracts.swift` before implementation.
 
-See [ROADMAP.md](ROADMAP.md) for planned work. License terms must be settled before accepting code contributions under an open-source license.
+See [ROADMAP.md](ROADMAP.md) for planned work. Source-code and developer-documentation contributions are accepted under the repository’s [MIT License](LICENSE). Submit only work you have the right to contribute under those terms. Demo videos, slides/PDFs, third-party marks and personal likenesses are excluded from that license.
