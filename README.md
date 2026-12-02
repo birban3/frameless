@@ -77,4 +77,6 @@ See the [roadmap](ROADMAP.md) and [contribution guide](CONTRIBUTING.md). Planned
 
 ## License
 
-License selection is being confirmed with the maintainer. Public visibility alone does not grant an open-source license. Demo videos, slides, third-party marks and personal likenesses are separate from the source code.
+The source code and developer documentation are licensed under the [MIT License](LICENSE), copyright © 2026 Giorgio Longo.
+
+Demo videos, presentation slides/PDFs, third-party marks and personal likenesses are excluded from this license. Their presence in this repository does not grant permission to reuse them.
